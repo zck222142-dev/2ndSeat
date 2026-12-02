@@ -35,6 +35,7 @@ namespace SecondSeat.UI
         private TextBlock _speedValue, _gapValue, _liveText;
         private StackPanel _banners;
         private Border _updateBanner;
+        private TextBlock _updateCheckText;
         private StackPanel _bindList;
         private TextBlock _testOutput;
         private Button _testBtn;
@@ -84,6 +85,15 @@ namespace SecondSeat.UI
             });
             page.Children.Add(header);
             page.Children.Add(Ui.Status(out _gameLabel, out _gameDot, "Waiting for the game..."));
+
+            var checkBtn = Ui.Secondary("Check for updates", async () => await CheckForUpdate(manual: true));
+            checkBtn.Padding = new Thickness(12, 4, 12, 4);
+            checkBtn.FontSize = 13;
+            _updateCheckText = new TextBlock { Foreground = Ui.Muted, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            var updRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            updRow.Children.Add(checkBtn);
+            updRow.Children.Add(_updateCheckText);
+            page.Children.Add(updRow);
 
             _banners = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
             page.Children.Add(_banners);
@@ -209,8 +219,28 @@ namespace SecondSeat.UI
             if (warnings.Count > 0)
                 AddBanner("Before you drive:\n• " + string.Join("\n• ", warnings), Ui.Accent);
 
-            _update = await Updater.CheckAsync();
-            if (_update?.IsNewer == true) ShowUpdateBanner();
+            await CheckForUpdate(manual: false);
+
+            // Keep checking while the app is open, so a new release shows up without a restart.
+            var updateTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(5) };
+            updateTimer.Tick += async (_, __) => await CheckForUpdate(manual: false);
+            updateTimer.Start();
+        }
+
+        private async Task CheckForUpdate(bool manual)
+        {
+            if (manual) _updateCheckText.Text = "Checking...";
+            var info = await Updater.CheckAsync();
+            if (info?.IsNewer == true)
+            {
+                _update = info;
+                ShowUpdateBanner();
+                _updateCheckText.Text = $"{info.Tag} available (see the top of the window).";
+            }
+            else if (manual)
+            {
+                _updateCheckText.Text = info == null ? "Couldn't reach GitHub. Try again in a bit." : $"You're up to date ({AppInfo.VersionText}).";
+            }
         }
 
         private static List<string> InstallGamePlugins()
@@ -241,6 +271,7 @@ namespace SecondSeat.UI
 
         private void ShowUpdateBanner()
         {
+            if (_updateBanner != null) _banners.Children.Remove(_updateBanner);
             var text = Ui.Body($"Update {_update.Tag} is ready.", Ui.Text);
             var btn = Ui.Primary("Update now", async () =>
             {
