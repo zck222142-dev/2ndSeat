@@ -1,0 +1,99 @@
+name: Build
+
+# Releases: change the number in the VERSION file and push to main.
+# If no release exists for that version yet, one is published automatically.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to publish releases
+
+env:
+  SCS_SDK_URL: https://download.eurotrucksimulator2.com/scs_sdk_1_17.zip
+
+jobs:
+  game-plugin:
+    name: Game plugin (ATS / ETS2, x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download official SCS SDK
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path third_party | Out-Null
+          Invoke-WebRequest -Uri $env:SCS_SDK_URL -OutFile third_party/scs_sdk.zip
+          Expand-Archive third_party/scs_sdk.zip -DestinationPath third_party/scs_sdk -Force
+          $header = Get-ChildItem -Path third_party/scs_sdk -Recurse -Filter scssdk.h | Select-Object -First 1
+          if (-not $header) { throw "scssdk.h not found in the SDK download" }
+          "SCS_SDK_INCLUDE=$($header.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Configure
+        run: cmake -S src/GamePlugin -B build/plugin -A x64 -DSCS_SDK_INCLUDE="${{ env.SCS_SDK_INCLUDE }}"
+
+      - name: Build
+        run: cmake --build build/plugin --config Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: secondseat-game-plugin
+          path: build/plugin/Release/secondseat.dll
+
+  app:
+    name: 2nd|Seat app (Windows)
+    needs: [ game-plugin ]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Put the game plugin inside the app
+        uses: actions/download-artifact@v4
+        with:
+          name: secondseat-game-plugin
+          path: src/SecondSeat.App/Embedded
+
+      - name: Read version
+        shell: pwsh
+        run: |
+          $ver = (Get-Content VERSION -Raw).Trim()
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Publish single-file exe
+        run: dotnet publish src/SecondSeat.App/SecondSeat.App.csproj -c Release -p:Version=${{ env.APP_VERSION }} -o publish
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: secondseat-app
+          path: publish/2ndSeat.exe
+
+  release:
+    name: Publish release (when VERSION changes)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [ game-plugin, app ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Create GitHub release (GitHub's own CLI)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="$(tr -d '[:space:]' < VERSION)"
+          if gh release view "v$VER" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            echo "v$VER is already released, nothing to publish."
+            exit 0
+          fi
+          gh release create "v$VER" --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "2nd|Seat v$VER" --generate-notes \
+            dist/secondseat-app/2ndSeat.exe dist/secondseat-game-plugin/secondseat.dll

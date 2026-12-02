@@ -1,0 +1,24 @@
+# Build output
+build/
+bin/
+obj/
+out/
+publish/
+*.user
+*.suo
+.vs/
+.vscode/
+
+# Downloaded SCS SDK (never commit it)
+third_party/
+
+# Game plugin dropped in by the build
+src/SecondSeat.App/Embedded/*.dll
+
+# Vision models and recorded test drives can be big
+models/*.onnx
+recordings/
+
+# OS
+Thumbs.db
+.DS_Store
