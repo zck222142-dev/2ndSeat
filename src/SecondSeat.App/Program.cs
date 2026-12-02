@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using SecondSeat.Brains;
 using SecondSeat.Core;
 using SecondSeat.Net;
@@ -15,6 +16,7 @@ namespace SecondSeat
     ///   T      input test (truck must be stopped): steers right, left, centre and shows
     ///          what the game applied. Use it to confirm the plugin's controls work.
     ///   1      lane assist     2  full (needs vision)     SPACE  off     Q  quit
+    ///   U      update to the newest release (when one is offered)
     /// </summary>
     public static class Program
     {
@@ -23,7 +25,7 @@ namespace SecondSeat
         public static void Main()
         {
             Console.Title = "2nd|Seat";
-            Console.WriteLine("2nd|Seat (2S): map + vision driving assist");
+            Console.WriteLine($"2nd|Seat (2S) {AppInfo.VersionText}: map + vision driving assist");
             Console.WriteLine("This is a game assist only. Stay at the controls; the brake always takes over.\n");
 
             var warnings = ResourceCheck.Warnings();
@@ -36,6 +38,20 @@ namespace SecondSeat
                 Console.WriteLine();
             }
 
+            InstallGamePlugins();
+
+            UpdateInfo update = null;
+            _ = Task.Run(async () =>
+            {
+                update = await Updater.CheckAsync();
+                if (update?.IsNewer == true)
+                {
+                    Console.ForegroundColor = ConsoleColor.Cyan;
+                    Console.WriteLine($"Update {update.Tag} is available. Press U to update now.");
+                    Console.ResetColor();
+                }
+            });
+
             using var link = new PluginLink();
             link.Notice += msg => Console.WriteLine("[game] " + msg);
             link.Start();
@@ -45,7 +61,7 @@ namespace SecondSeat
             vision.Start();
             var arbiter = new Arbiter();
 
-            Console.WriteLine("Keys: T input test | 1 lane assist | 2 full | SPACE off | Q quit\n");
+            Console.WriteLine("Keys: T input test | 1 lane assist | 2 full | SPACE off | U update | Q quit\n");
 
             string lastReason = null;
             var tick = TimeSpan.FromSeconds(1.0 / LoopHz);
@@ -62,6 +78,19 @@ namespace SecondSeat
                     if (key == ConsoleKey.D1) { arbiter.Mode = DriveMode.LaneAssist; Console.WriteLine("Lane assist requested."); }
                     if (key == ConsoleKey.D2) { arbiter.Mode = DriveMode.Full; Console.WriteLine("Full requested."); }
                     if (key == ConsoleKey.T) { arbiter.Mode = DriveMode.Off; InputTest(link); }
+                    if (key == ConsoleKey.U)
+                    {
+                        if (update?.IsNewer != true) { Console.WriteLine("No update available."); continue; }
+                        arbiter.Mode = DriveMode.Off;
+                        link.Release();
+                        Console.WriteLine($"Downloading {update.Tag}...");
+                        if (Updater.DownloadAndRestartAsync(update, null).GetAwaiter().GetResult())
+                        {
+                            Console.WriteLine("Restarting with the new version.");
+                            return;
+                        }
+                        Console.WriteLine("Update failed (see 2ndseat.log). Still on the current version.");
+                    }
                 }
 
                 var truck = link.Latest;
@@ -92,6 +121,33 @@ namespace SecondSeat
             }
 
             link.Release();
+        }
+
+        /// <summary>
+        /// Puts the plugin carried inside 2ndSeat.exe into every ATS / ETS2 found in Steam.
+        /// Runs every start, so an app update also updates the plugin.
+        /// </summary>
+        private static void InstallGamePlugins()
+        {
+            foreach (var game in new[] { GameInstaller.Ats, GameInstaller.Ets2 })
+            {
+                var folder = GameInstaller.FindGameFolder(game);
+                if (folder == null) continue;
+                var result = GameInstaller.InstallPlugin(folder, game);
+                switch (result)
+                {
+                    case PluginInstallResult.Installed:
+                        Console.WriteLine($"{game.Name}: game plugin installed."); break;
+                    case PluginInstallResult.InstalledRestartGame:
+                        Console.WriteLine($"{game.Name}: game plugin updated. Restart the game to load it."); break;
+                    case PluginInstallResult.AlreadyUpToDate:
+                        break;
+                    case PluginInstallResult.NoEmbeddedPlugin:
+                        Console.WriteLine("Dev build without the game plugin inside: copy secondseat.dll yourself."); return;
+                    default:
+                        Console.WriteLine($"{game.Name}: couldn't install the game plugin ({result}). See 2ndseat.log."); break;
+                }
+            }
         }
 
         /// <summary>Steer right, left, then centre while stopped, printing what the game applied.</summary>

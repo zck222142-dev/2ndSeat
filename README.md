@@ -32,13 +32,17 @@ Vision runs every frame on your GPU. **Run 2nd|Seat on its own, with the game an
 
 2nd|Seat is a separate app from [HaulDeck](https://github.com/zck222142-dev/HaulDeck) (stream deck control). They'll share a common core library for the game plugin patterns and map reading, but they don't depend on each other.
 
+## Installing and updating
+
+Download `2ndSeat.exe` from the latest [release](https://github.com/zck222142-dev/2ndSeat/releases) and run it. It finds ATS / ETS2 in Steam and installs its game plugin by itself. When a new release is out, the app tells you: press **U** to update in place.
+
 ## Building
 
 GitHub Actions builds everything on push (see `.github/workflows/build.yml`). To build locally on Windows:
 
 1. Download the official SCS SDK and build the plugin:
    `cmake -S src/GamePlugin -B build/plugin -A x64 -DSCS_SDK_INCLUDE=<sdk>/include` then `cmake --build build/plugin --config Release`
-2. Copy `secondseat.dll` into the game's `bin/win_x64/plugins` folder.
+2. Copy `secondseat.dll` into `src/SecondSeat.App/Embedded/` (the app then installs it into the game), or straight into the game's `bin/win_x64/plugins` folder.
 3. `dotnet run --project src/SecondSeat.App`
 
 ## License
