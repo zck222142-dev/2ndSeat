@@ -34,7 +34,11 @@ Vision runs every frame on your GPU. **Run 2nd|Seat on its own, with the game an
 
 ## Installing and updating
 
-Download `2ndSeat.exe` from the latest [release](https://github.com/zck222142-dev/2ndSeat/releases) and run it. It finds ATS / ETS2 in Steam and installs its game plugin by itself. When a new release is out, the app tells you: press **U** to update in place.
+Download `2ndSeat.exe` from the latest [release](https://github.com/zck222142-dev/2ndSeat/releases) and run it. It finds ATS / ETS2 in Steam and installs its game plugin by itself. When a new release is out, the app shows an **Update now** button.
+
+## Key binds
+
+Everything has a key bind that works while the game is in front: lane assist on/off, full drive on/off, STOP, set speed +/-, following gap +/-. Change them in the app (click a bind, press your keys). Defaults use Ctrl + Alt so they don't steal the game's own keys; STOP defaults to Pause. A sound plays when 2nd|Seat takes over and when it hands back.
 
 ## Building
 

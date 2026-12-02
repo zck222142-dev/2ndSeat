@@ -1,8 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- Console for now, while the driving core is built and tested. A proper window comes later. -->
-    <OutputType>Exe</OutputType>
+    <!-- Windows app (WPF), built in code like HaulDeck. -->
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <StartupObject>SecondSeat.Program</StartupObject>
     <TargetFramework>net8.0-windows</TargetFramework>
     <RootNamespace>SecondSeat</RootNamespace>
     <AssemblyName>2ndSeat</AssemblyName>

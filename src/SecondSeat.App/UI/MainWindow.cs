@@ -1,0 +1,432 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Media;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using SecondSeat.Brains;
+using SecondSeat.Core;
+using SecondSeat.Services;
+
+namespace SecondSeat.UI
+{
+    /// <summary>
+    /// The 2nd|Seat window: one scrolling page. Big drive status and buttons on top,
+    /// then speed / gap, live numbers, key binds and the input test.
+    /// </summary>
+    public sealed class MainWindow : Window
+    {
+        private readonly Settings _settings = Settings.Load();
+        private readonly Engine _engine;
+        private HotkeyManager _hotkeys;
+        private List<string> _failedBinds = new List<string>();
+
+        // Status widgets
+        private TextBlock _gameLabel;
+        private Ellipse _gameDot;
+        private TextBlock _modeText, _modeDetail;
+        private Border _modeCard;
+        private Button _laneBtn, _fullBtn;
+        private TextBlock _speedValue, _gapValue, _liveText;
+        private StackPanel _banners;
+        private Border _updateBanner;
+        private StackPanel _bindList;
+        private TextBlock _testOutput;
+        private Button _testBtn;
+
+        // Key bind capture
+        private string _capturing;          // action id waiting for a key, or null
+        private Button _captureButton;
+
+        private UpdateInfo _update;
+        private DriveMode _lastMode = DriveMode.Off;
+
+        public MainWindow()
+        {
+            Title = "2nd|Seat";
+            Width = 620; Height = 900; MinWidth = 520; MinHeight = 500;
+            Background = Ui.Bg; FontFamily = Ui.Font;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+            _engine = new Engine(_settings);
+            _engine.HandedBack += _ => Dispatcher.BeginInvoke(() => SystemSounds.Exclamation.Play());
+
+            Content = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = new Border { Padding = new Thickness(28, 24, 28, 28), Child = BuildPage() },
+            };
+
+            PreviewKeyDown += OnPreviewKeyDown;
+            Loaded += OnLoaded;
+            Closed += (_, __) => { _hotkeys?.Dispose(); _engine.Dispose(); };
+        }
+
+        // ================================================================== layout
+
+        private UIElement BuildPage()
+        {
+            var page = new StackPanel();
+
+            var header = new StackPanel { Orientation = Orientation.Horizontal };
+            var title = Ui.Title("2nd|Seat");
+            title.Margin = new Thickness(0);
+            header.Children.Add(title);
+            header.Children.Add(new TextBlock
+            {
+                Text = AppInfo.VersionText, Foreground = Ui.Muted, FontSize = 14,
+                VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 0, 6),
+            });
+            page.Children.Add(header);
+            page.Children.Add(Ui.Status(out _gameLabel, out _gameDot, "Waiting for the game..."));
+
+            _banners = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+            page.Children.Add(_banners);
+
+            page.Children.Add(BuildDriveCard());
+            page.Children.Add(BuildTuningCard());
+            page.Children.Add(BuildLiveCard());
+            page.Children.Add(BuildBindsCard());
+            page.Children.Add(BuildTestCard());
+            return page;
+        }
+
+        private UIElement BuildDriveCard()
+        {
+            _modeText = new TextBlock { Text = "OFF", FontSize = 36, FontWeight = FontWeights.Bold, Foreground = Ui.Text };
+            _modeDetail = Ui.Body("Press a button or your key bind to start.");
+            _modeDetail.Margin = new Thickness(0, 4, 0, 0);
+
+            _laneBtn = Ui.Primary("Lane assist", () => _engine.Toggle(DriveMode.LaneAssist));
+            _fullBtn = Ui.Secondary("Full drive", () => _engine.Toggle(DriveMode.Full));
+            var stop = Ui.Secondary("STOP", () => _engine.Stop());
+            stop.Background = Ui.Red; stop.BorderBrush = Ui.Red; stop.Foreground = Brushes.White;
+            stop.MouseEnter += (_, __) => stop.BorderBrush = Ui.Red;   // keep it red
+            stop.MouseLeave += (_, __) => stop.BorderBrush = Ui.Red;
+
+            _modeCard = Ui.Card(Ui.Stack(_modeText, _modeDetail, Ui.Row(_laneBtn, _fullBtn, stop)));
+            _modeCard.BorderThickness = new Thickness(2);
+            return _modeCard;
+        }
+
+        private UIElement BuildTuningCard()
+        {
+            _speedValue = BigValue();
+            _gapValue = BigValue();
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var speed = Ui.Stack(Ui.Body("Set speed (full drive)"),
+                StepperRow(_speedValue, () => ChangeSpeed(-1), () => ChangeSpeed(+1)));
+            var gap = Ui.Stack(Ui.Body("Following gap"),
+                StepperRow(_gapValue, () => ChangeGap(-0.5), () => ChangeGap(+0.5)));
+            Grid.SetColumn(gap, 1);
+            grid.Children.Add(speed);
+            grid.Children.Add(gap);
+            RefreshTuning();
+            return Ui.Card(grid);
+        }
+
+        private static TextBlock BigValue() => new TextBlock
+        {
+            FontSize = 22, FontWeight = FontWeights.SemiBold, Foreground = Ui.Text, MinWidth = 90,
+            TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        private static StackPanel StepperRow(TextBlock value, Action minus, Action plus)
+        {
+            var m = Ui.Secondary("−", minus); m.Padding = new Thickness(14, 6, 14, 6);
+            var p = Ui.Secondary("+", plus); p.Padding = new Thickness(14, 6, 14, 6);
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(m); row.Children.Add(value); row.Children.Add(p);
+            return row;
+        }
+
+        private UIElement BuildLiveCard()
+        {
+            _liveText = new TextBlock { Foreground = Ui.Muted, FontSize = 14, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap };
+            return Ui.Card(Ui.Stack(Heading("Live"), _liveText));
+        }
+
+        private UIElement BuildBindsCard()
+        {
+            _bindList = new StackPanel();
+            var reset = Ui.Secondary("Reset to defaults", () =>
+            {
+                _settings.Hotkeys = Settings.Defaults();
+                _settings.Save();
+                ApplyHotkeys();
+            });
+            reset.Margin = new Thickness(0, 8, 0, 0);
+            reset.HorizontalAlignment = HorizontalAlignment.Left;
+            return Ui.Card(Ui.Stack(
+                Heading("Key binds"),
+                Ui.Body("These work while the game is in front. Click a bind, then press the keys you want. Esc cancels, Delete clears."),
+                _bindList, reset));
+        }
+
+        private UIElement BuildTestCard()
+        {
+            _testOutput = new TextBlock { Foreground = Ui.Muted, FontSize = 13, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) };
+            _testBtn = Ui.Secondary("Run input test", async () => await RunInputTest());
+            _testBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            return Ui.Card(Ui.Stack(
+                Heading("Input test"),
+                Ui.Body("With the truck stopped in game: steers right, left, then centre, and shows what the game applied."),
+                _testBtn, _testOutput));
+        }
+
+        private static TextBlock Heading(string text)
+        {
+            var h = Ui.Heading(text);
+            h.Margin = new Thickness(0, 0, 0, 8);
+            return h;
+        }
+
+        // ================================================================== startup
+
+        private async void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            _hotkeys = new HotkeyManager(this);
+            _hotkeys.Pressed += OnHotkey;
+            ApplyHotkeys();
+
+            _engine.Start();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            timer.Tick += (_, __) => RefreshStatus();
+            timer.Start();
+
+            // Slow checks off the UI thread.
+            var installNotes = await Task.Run(InstallGamePlugins);
+            foreach (var note in installNotes) AddBanner(note, Ui.Muted);
+
+            var warnings = await Task.Run(ResourceCheck.Warnings);
+            if (warnings.Count > 0)
+                AddBanner("Before you drive:\n• " + string.Join("\n• ", warnings), Ui.Accent);
+
+            _update = await Updater.CheckAsync();
+            if (_update?.IsNewer == true) ShowUpdateBanner();
+        }
+
+        private static List<string> InstallGamePlugins()
+        {
+            var notes = new List<string>();
+            foreach (var game in new[] { GameInstaller.Ats, GameInstaller.Ets2 })
+            {
+                var folder = GameInstaller.FindGameFolder(game);
+                if (folder == null) continue;
+                switch (GameInstaller.InstallPlugin(folder, game))
+                {
+                    case PluginInstallResult.Installed: notes.Add($"{game.Name}: game plugin installed."); break;
+                    case PluginInstallResult.InstalledRestartGame: notes.Add($"{game.Name}: game plugin updated. Restart the game to load it."); break;
+                    case PluginInstallResult.AlreadyUpToDate: break;
+                    case PluginInstallResult.NoEmbeddedPlugin: notes.Add("Dev build without the game plugin inside: copy secondseat.dll yourself."); return notes;
+                    case var r: notes.Add($"{game.Name}: couldn't install the game plugin ({r}). See 2ndseat.log."); break;
+                }
+            }
+            return notes;
+        }
+
+        private void AddBanner(string text, Brush accent)
+        {
+            var card = Ui.Card(Ui.Body(text, Ui.Text));
+            card.BorderBrush = accent;
+            _banners.Children.Add(card);
+        }
+
+        private void ShowUpdateBanner()
+        {
+            var text = Ui.Body($"Update {_update.Tag} is ready.", Ui.Text);
+            var btn = Ui.Primary("Update now", async () =>
+            {
+                _engine.Stop();
+                text.Text = $"Downloading {_update.Tag}...";
+                if (await Updater.DownloadAndRestartAsync(_update, pct => Dispatcher.BeginInvoke(() => text.Text = $"Downloading {_update.Tag}... {pct}%")))
+                    Application.Current.Shutdown();
+                else
+                    text.Text = "Update failed (see 2ndseat.log). Still on the current version.";
+            });
+            btn.HorizontalAlignment = HorizontalAlignment.Left;
+            _updateBanner = Ui.Card(Ui.Stack(text, btn));
+            _updateBanner.BorderBrush = Ui.Accent;
+            _banners.Children.Insert(0, _updateBanner);
+        }
+
+        // ================================================================== hotkeys
+
+        private void ApplyHotkeys()
+        {
+            _failedBinds = _hotkeys?.Apply(_settings.Hotkeys) ?? new List<string>();
+            RebuildBindList();
+        }
+
+        private void OnHotkey(string action)
+        {
+            switch (action)
+            {
+                case HotkeyActions.LaneAssist: _engine.Toggle(DriveMode.LaneAssist); break;
+                case HotkeyActions.Full: _engine.Toggle(DriveMode.Full); break;
+                case HotkeyActions.Stop: _engine.Stop(); break;
+                case HotkeyActions.SpeedUp: ChangeSpeed(+1); break;
+                case HotkeyActions.SpeedDown: ChangeSpeed(-1); break;
+                case HotkeyActions.GapUp: ChangeGap(+0.5); break;
+                case HotkeyActions.GapDown: ChangeGap(-0.5); break;
+            }
+        }
+
+        private void RebuildBindList()
+        {
+            _bindList.Children.Clear();
+            foreach (var (id, label) in HotkeyActions.All)
+            {
+                var grid = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var name = new TextBlock { Text = label, Foreground = Ui.Text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+                if (_failedBinds.Contains(id))
+                    name.Inlines.Add(new System.Windows.Documents.Run("   (key taken by another program)") { Foreground = Ui.Red });
+                grid.Children.Add(name);
+
+                _settings.Hotkeys.TryGetValue(id, out var hk);
+                Button bind = null;
+                bind = Ui.Secondary(hk?.ToString() ?? "not set", () => StartCapture(id, bind));
+                bind.Padding = new Thickness(14, 6, 14, 6);
+                bind.MinWidth = 170;
+                Grid.SetColumn(bind, 1);
+                grid.Children.Add(bind);
+
+                _bindList.Children.Add(grid);
+            }
+        }
+
+        private void StartCapture(string action, Button button)
+        {
+            if (_captureButton != null) RebuildBindList();   // cancel an earlier capture
+            _hotkeys.Clear();                                 // so pressing an existing bind doesn't fire it
+            _capturing = action;
+            _captureButton = button;
+            button.Content = "Press keys...";
+            button.BorderBrush = Ui.Accent;
+            Focus();
+        }
+
+        private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (_capturing == null) return;
+            e.Handled = true;
+
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
+                return;   // wait for the real key
+
+            if (key == Key.Escape) { /* cancel */ }
+            else if (key is Key.Delete or Key.Back) _settings.Hotkeys.Remove(_capturing);
+            else
+            {
+                var hk = new Hotkey(key, Keyboard.Modifiers);
+                // One key, one job: take it away from any other action.
+                foreach (var other in _settings.Hotkeys.Where(kv => kv.Key != _capturing && kv.Value?.Key == hk.Key && kv.Value.Modifiers == hk.Modifiers).Select(kv => kv.Key).ToList())
+                    _settings.Hotkeys.Remove(other);
+                _settings.Hotkeys[_capturing] = hk;
+            }
+
+            _capturing = null;
+            _captureButton = null;
+            _settings.Save();
+            ApplyHotkeys();
+        }
+
+        // ================================================================== speed / gap
+
+        private bool UseMph => (_engine.Status.Truck?.Game ?? "ats") == "ats";
+        private double SpeedStep => UseMph ? 5 * 0.44704 : 5 / 3.6;   // 5 mph or 5 km/h, in m/s
+
+        private void ChangeSpeed(int dir)
+        {
+            _settings.SetSpeed = Math.Clamp(_settings.SetSpeed + dir * SpeedStep, 0, 45);
+            _settings.Save();
+            RefreshTuning();
+        }
+
+        private void ChangeGap(double delta)
+        {
+            _settings.TimeGap = Math.Clamp(_settings.TimeGap + delta, 1.5, 6);
+            _settings.Save();
+            RefreshTuning();
+        }
+
+        private string FormatSpeed(double ms) => UseMph ? $"{ms / 0.44704:0} mph" : $"{ms * 3.6:0} km/h";
+
+        private void RefreshTuning()
+        {
+            _speedValue.Text = FormatSpeed(_settings.SetSpeed);
+            _gapValue.Text = $"{_settings.TimeGap:0.0} s";
+        }
+
+        // ================================================================== status
+
+        private void RefreshStatus()
+        {
+            var s = _engine.Status;
+
+            _gameLabel.Text = s.GameConnected ? $"Game connected ({(s.Truck?.Game == "eut2" ? "ETS2" : "ATS")})" : "Waiting for the game...";
+            _gameDot.Fill = s.GameConnected ? Ui.Green : Ui.Muted;
+
+            // Beep when it engages, so you know without looking (hand-backs beep from the engine).
+            if (s.Mode != _lastMode && s.Mode != DriveMode.Off) SystemSounds.Asterisk.Play();
+            _lastMode = s.Mode;
+
+            switch (s.Mode)
+            {
+                case DriveMode.LaneAssist:
+                    _modeText.Text = "LANE ASSIST"; _modeText.Foreground = Ui.Accent; _modeCard.BorderBrush = Ui.Accent;
+                    _modeDetail.Text = "2nd|Seat steers. You handle throttle and brake." + WhyText(s);
+                    break;
+                case DriveMode.Full:
+                    _modeText.Text = "FULL DRIVE"; _modeText.Foreground = Ui.Green; _modeCard.BorderBrush = Ui.Green;
+                    _modeDetail.Text = $"Target {FormatSpeed(s.TargetSpeed)}." + WhyText(s);
+                    break;
+                default:
+                    _modeText.Text = s.TestRunning ? "TESTING" : "OFF"; _modeText.Foreground = Ui.Text; _modeCard.BorderBrush = Ui.Line;
+                    bool recent = s.LastHandBack != null && DateTime.UtcNow - s.LastHandBackUtc < TimeSpan.FromSeconds(20);
+                    _modeDetail.Text = recent ? "Handed back: " + s.LastHandBack : "Press a button or your key bind to start.";
+                    _modeDetail.Foreground = recent ? Ui.Red : Ui.Muted;
+                    break;
+            }
+            if (s.Mode != DriveMode.Off) _modeDetail.Foreground = Ui.Muted;
+
+            _laneBtn.Content = s.Mode == DriveMode.LaneAssist ? "Lane assist: ON" : "Lane assist";
+            _fullBtn.Content = s.Mode == DriveMode.Full ? "Full drive: ON" : "Full drive";
+
+            var t = s.Truck;
+            _liveText.Text = t == null
+                ? "No data yet. Start the game and get in a truck."
+                : $"Speed      {FormatSpeed(Math.Abs(t.Speed))}\n" +
+                  $"Limit      {(t.SpeedLimit > 0 ? FormatSpeed(t.SpeedLimit) : "none")}\n" +
+                  $"Steering   input {t.InSteer,6:0.000}   applied {t.EffSteer,6:0.000}\n" +
+                  $"Throttle   input {t.InThrottle,6:0.000}   applied {t.EffThrottle,6:0.000}\n" +
+                  $"Brake      input {t.InBrake,6:0.000}   applied {t.EffBrake,6:0.000}" +
+                  (t.Paused ? "\n(game paused)" : "");
+
+            RefreshTuning();   // units follow the game
+        }
+
+        private static string WhyText(EngineStatus s) =>
+            s.Why is { Count: > 0 } ? "\n" + string.Join(" · ", s.Why) : "";
+
+        private async Task RunInputTest()
+        {
+            _testBtn.IsEnabled = false;
+            _testOutput.Text = "Running...";
+            var lines = await _engine.InputTestAsync();
+            _testOutput.Text = string.Join("\n", lines);
+            _testBtn.IsEnabled = true;
+        }
+    }
+}
