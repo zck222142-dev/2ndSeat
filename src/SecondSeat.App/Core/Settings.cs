@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Windows.Input;
@@ -106,6 +107,10 @@ namespace SecondSeat.Core
                 {
                     var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Json) ?? new Settings();
                     s.Hotkeys ??= new Dictionary<string, Hotkey>();
+                    // Actions added in newer versions get their default key (unless that key is taken).
+                    foreach (var (id, hk) in Defaults())
+                        if (!s.Hotkeys.ContainsKey(id) && !s.Hotkeys.Values.Any(v => v?.Key == hk.Key && v.Modifiers == hk.Modifiers))
+                            s.Hotkeys[id] = hk;
                     return s;
                 }
             }
