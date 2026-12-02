@@ -9,15 +9,20 @@
 //                 app connects to. One JSON message per line.
 //
 //   plugin -> app: {"type":"hello",...}  {"type":"state",...}  (state ~ every frame, max 100/s)
-//   app -> plugin: {"type":"drive","steer":-0.12,"throttle":0.35,"brake":0}
-//                  {"type":"release"}
+//   app -> plugin: {"type":"engage"}   arm: drive commands are accepted from now on
+//                  {"type":"drive","steer":-0.12,"throttle":0.35,"brake":0}
+//                  {"type":"release"}  disarm
+//
+// Steering: positive = left (confirmed in game, Dec 2026).
 //
 // SAFETY lives here, not only in the app:
 //   - Watchdog: if no "drive" message arrives for kWatchdogMs, every axis goes back
 //     to zero (the app crashed, froze, or vision fell behind). The app is told.
 //   - Every value is clamped, and steering can only change so fast per second, so
 //     a bad frame can't yank the wheel.
-//   - Paused / menus: all axes zero.
+//   - Paused / menus / game window loses focus: all axes zero AND disarmed. Drive
+//     commands are ignored until the app sends "engage" again, so the truck never
+//     starts steering by itself when you click back into the game.
 //
 // The game calls everything on its main thread; the bridge runs on its own thread
 // and only touches shared data under a mutex.
@@ -54,7 +59,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.1.0";
+constexpr const char* kPluginVersion = "0.2.0";
 constexpr unsigned short kBridgePort = 47811;
 constexpr int kWatchdogMs = 200;            // no command for this long -> hands off
 constexpr float kMaxSteerRatePerSec = 1.5f; // full lock to centre takes at least ~0.7 s
@@ -65,7 +70,7 @@ using Clock = std::chrono::steady_clock;
 // Axes. "mix" must equal the game's control name in controls.sii.
 // TODO(verify): check each against a fresh ATS controls.sii, the way HaulDeck's
 // button list was verified. Look for "semantical.<name>?0" in these mix lines.
-// Also verify steering sign (which way is negative) on the first test drive.
+// Steering sign confirmed: positive = left.
 // --------------------------------------------------------------------------
 enum Axis : scs_u32_t { kSteer = 0, kThrottle = 1, kBrake = 2, kAxisCount = 3 };
 
@@ -106,12 +111,13 @@ std::string g_gameId = "unknown";
 struct Command {
     float target[kAxisCount] = {0, 0, 0};
     Clock::time_point lastDrive{};    // when the last "drive" arrived
-    bool engaged = false;             // false = hands off
+    bool engaged = false;             // armed by "engage"; false = hands off, drive ignored
 };
 std::mutex g_cmdLock;
 Command g_cmd;
 
 std::atomic<bool> g_watchdogTripped{false};   // reported to the app once
+std::atomic<bool> g_inputActive{true};        // false while the game ignores our device (window not in front, menus)
 
 // Main thread only: what we last told the game, so we only send changes.
 float g_sent[kAxisCount] = {0, 0, 0};
@@ -219,6 +225,7 @@ SCSAPI_RESULT OnInputEvent(scs_input_event_t* const event_info, const scs_u32_t 
 }
 
 SCSAPI_VOID OnInputActive(const scs_u8_t active, const scs_context_t) {
+    g_inputActive = active != 0;
     if (!active) {
         // Game menus etc.: hands off. The app has to engage again on purpose.
         std::lock_guard<std::mutex> lock(g_cmdLock);
@@ -242,16 +249,17 @@ std::string StateJson() {
         std::lock_guard<std::mutex> lock(g_cmdLock);
         engaged = g_cmd.engaged;
     }
+    const bool inputActive = g_inputActive;
     auto b = [](bool v) { return v ? "true" : "false"; };
     char buf[900];
     std::snprintf(buf, sizeof(buf),
-        "{\"type\":\"state\",\"game\":\"%s\",\"sdkActive\":%s,\"paused\":%s,\"engaged\":%s,"
+        "{\"type\":\"state\",\"game\":\"%s\",\"sdkActive\":%s,\"paused\":%s,\"engaged\":%s,\"inputActive\":%s,"
         "\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.5f,\"pitch\":%.5f,"
         "\"speed\":%.3f,\"speedLimit\":%.2f,\"cruise\":%.2f,\"gear\":%d,"
         "\"inSteer\":%.4f,\"inThrottle\":%.3f,\"inBrake\":%.3f,\"inClutch\":%.3f,"
         "\"effSteer\":%.4f,\"effThrottle\":%.3f,\"effBrake\":%.3f,"
         "\"parkingBrake\":%s,\"blinkerLeft\":%s,\"blinkerRight\":%s}",
-        gameId.c_str(), b(s.sdkActive), b(s.paused), b(engaged),
+        gameId.c_str(), b(s.sdkActive), b(s.paused), b(engaged), b(inputActive),
         s.x, s.y, s.z, s.heading, s.pitch,
         s.speed, s.speedLimit, s.cruise, s.gear,
         s.inSteer, s.inThrottle, s.inBrake, s.inClutch,
@@ -294,17 +302,24 @@ float JsonFloat(const std::string& line, const char* key, float fallback) {
 }
 
 // Messages from the app:
+//   {"type":"engage"}                                          arm (only while the game takes input)
 //   {"type":"drive","steer":-0.12,"throttle":0.35,"brake":0}   send every frame while driving
 //   {"type":"release"}                                         hands off now
 void HandleLine(const std::string& line) {
     const std::string type = JsonString(line, "type");
     std::lock_guard<std::mutex> lock(g_cmdLock);
-    if (type == "drive") {
+    if (type == "engage") {
+        if (g_inputActive) {
+            g_cmd.engaged = true;
+            g_cmd.lastDrive = Clock::now();
+            for (float& t : g_cmd.target) t = 0;
+        }
+    } else if (type == "drive") {
+        if (!g_cmd.engaged) return;        // not armed (never engaged, or let go): ignore
         g_cmd.target[kSteer]    = Clamp(JsonFloat(line, "steer", 0),    -1.0f, 1.0f);
         g_cmd.target[kThrottle] = Clamp(JsonFloat(line, "throttle", 0),  0.0f, 1.0f);
         g_cmd.target[kBrake]    = Clamp(JsonFloat(line, "brake", 0),     0.0f, 1.0f);
         g_cmd.lastDrive = Clock::now();
-        g_cmd.engaged = true;
     } else if (type == "release") {
         g_cmd.engaged = false;
     }

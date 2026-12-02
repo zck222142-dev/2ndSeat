@@ -17,6 +17,7 @@ namespace SecondSeat.Core
         public const string SpeedDown = "speed_down";
         public const string GapUp = "gap_up";
         public const string GapDown = "gap_down";
+        public const string InputTest = "input_test";
 
         /// <summary>(id, label shown in the app), in display order.</summary>
         public static readonly (string Id, string Label)[] All =
@@ -28,6 +29,7 @@ namespace SecondSeat.Core
             (SpeedDown,  "Set speed -"),
             (GapUp,      "Following gap +"),
             (GapDown,    "Following gap -"),
+            (InputTest,  "Run input test"),
         };
     }
 
@@ -85,6 +87,7 @@ namespace SecondSeat.Core
             [HotkeyActions.SpeedDown]  = new Hotkey(Key.Down, ModifierKeys.Control | ModifierKeys.Alt),
             [HotkeyActions.GapUp]      = new Hotkey(Key.Right, ModifierKeys.Control | ModifierKeys.Alt),
             [HotkeyActions.GapDown]    = new Hotkey(Key.Left, ModifierKeys.Control | ModifierKeys.Alt),
+            [HotkeyActions.InputTest]  = new Hotkey(Key.T, ModifierKeys.Control | ModifierKeys.Alt),
         };
 
         private static string FilePath => Path.Combine(AppInfo.DataDir, "settings.json");

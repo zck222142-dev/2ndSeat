@@ -12,7 +12,8 @@ namespace SecondSeat.Core
         public string Game { get; set; }
         public bool SdkActive { get; set; }
         public bool Paused { get; set; }
-        public bool Engaged { get; set; }
+        public bool Engaged { get; set; }       // plugin is armed and accepting drive commands
+        public bool InputActive { get; set; }   // game is taking our inputs (its window is in front)
 
         public double X { get; set; }
         public double Y { get; set; }

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using SecondSeat.Brains;
 using SecondSeat.Net;
+using SecondSeat.Services;
 
 namespace SecondSeat.Core
 {
@@ -19,6 +20,7 @@ namespace SecondSeat.Core
         public IReadOnlyList<string> Why { get; init; }
         public double TargetSpeed { get; init; }
         public bool TestRunning { get; init; }
+        public bool Starting { get; init; }   // bringing the game to the front before engaging
     }
 
     /// <summary>
@@ -43,6 +45,8 @@ namespace SecondSeat.Core
         private Thread _thread;
         private volatile bool _run;
         private volatile bool _testRunning;
+        private volatile bool _starting;
+        private DateTime _engagedAtUtc;
         private string _lastHandBack;
         private DateTime _lastHandBackUtc;
         private IReadOnlyList<string> _why = Array.Empty<string>();
@@ -78,20 +82,61 @@ namespace SecondSeat.Core
                         Why = _why,
                         TargetSpeed = _targetSpeed,
                         TestRunning = _testRunning,
+                        Starting = _starting,
                     };
             }
         }
 
-        /// <summary>Turn a mode on, or off if it's already on.</summary>
-        public void Toggle(DriveMode mode)
+        /// <summary>Turn a mode on, or off if it's already on. Turning on brings the game to
+        /// the front first (it only takes our inputs then), then arms the plugin.</summary>
+        public async void Toggle(DriveMode mode)
         {
             lock (_gate)
             {
-                if (_testRunning) return;
-                _arbiter.Mode = _arbiter.Mode == mode ? DriveMode.Off : mode;
-                if (_arbiter.Mode == DriveMode.Off) _link.Release();
-                else _lastHandBack = null;
+                if (_testRunning || _starting) return;
+                if (_arbiter.Mode == mode) { Stop(); return; }
+                if (_arbiter.Mode != DriveMode.Off)
+                {
+                    _arbiter.Mode = mode;   // switching between lane assist and full: already armed
+                    return;
+                }
+                _starting = true;
             }
+
+            string failure = await PrepareGameAsync();
+            lock (_gate)
+            {
+                _starting = false;
+                if (failure != null) { SetHandBack(failure); }
+                else
+                {
+                    _link.Engage();
+                    _engagedAtUtc = DateTime.UtcNow;
+                    _lastHandBack = null;
+                    _arbiter.Mode = mode;
+                }
+            }
+            if (failure != null) HandedBack?.Invoke(failure);
+        }
+
+        /// <summary>Puts the game in front and waits until it takes our inputs. Returns an error or null.</summary>
+        private async Task<string> PrepareGameAsync()
+        {
+            if (!_link.Connected) return "The game isn't connected";
+            GameFocus.BringToFront();
+            var end = DateTime.UtcNow.AddSeconds(2);
+            while (DateTime.UtcNow < end)
+            {
+                if (_link.Latest is { InputActive: true, Paused: false } && GameFocus.IsGameInFront()) return null;
+                await Task.Delay(50);
+            }
+            return _link.Latest?.Paused == true ? "Game is paused" : "Couldn't bring the game to the front";
+        }
+
+        private void SetHandBack(string reason)
+        {
+            _lastHandBack = reason;
+            _lastHandBackUtc = DateTime.UtcNow;
         }
 
         public void Stop()
@@ -121,6 +166,13 @@ namespace SecondSeat.Core
 
                         var truck = _link.Latest;
                         var decision = _arbiter.Decide(truck, truck == null ? null : _map.Look(truck), _vision.Latest);
+
+                        // The plugin let go by itself (game window lost focus, menu, watchdog).
+                        if (_arbiter.Mode != DriveMode.Off && truck != null && !truck.Engaged
+                            && DateTime.UtcNow - _engagedAtUtc > TimeSpan.FromMilliseconds(300))
+                        {
+                            decision = Decision.HandBack(truck.InputActive ? "The game plugin let go" : "Game window lost focus");
+                        }
                         _why = decision.Why;
                         _targetSpeed = decision.TargetSpeed;
 
@@ -132,8 +184,7 @@ namespace SecondSeat.Core
                         {
                             _link.Release();
                             _arbiter.Mode = DriveMode.Off;   // never re-engage by itself
-                            _lastHandBack = decision.HandBackReason;
-                            _lastHandBackUtc = DateTime.UtcNow;
+                            SetHandBack(decision.HandBackReason);
                             handBack = decision.HandBackReason;
                         }
                     }
@@ -162,6 +213,10 @@ namespace SecondSeat.Core
             _testRunning = true;
             try
             {
+                var failure = await PrepareGameAsync();
+                if (failure != null) { lines.Add(failure + "."); return lines; }
+                _link.Engage();
+
                 foreach (var steer in new[] { 0.3f, -0.3f, 0f })
                 {
                     var end = DateTime.UtcNow.AddSeconds(1.5);
@@ -179,7 +234,7 @@ namespace SecondSeat.Core
                 _link.Release();
                 _testRunning = false;
             }
-            lines.Add("If 'effective' followed what was sent, the controls work. Which way did +0.30 turn the wheel?");
+            lines.Add("If 'effective' followed what was sent, the controls work. +0.30 should turn the wheel left.");
             return lines;
         }
 

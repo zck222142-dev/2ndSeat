@@ -166,7 +166,7 @@ namespace SecondSeat.UI
             reset.HorizontalAlignment = HorizontalAlignment.Left;
             return Ui.Card(Ui.Stack(
                 Heading("Key binds"),
-                Ui.Body("These work while the game is in front. Click a bind, then press the keys you want. Esc cancels, Delete clears."),
+                Ui.Body("These work while the game is in front. Click a bind, then press the keys you want. Esc cancels, Delete clears. Buttons in this window switch you back to the game by themselves."),
                 _bindList, reset));
         }
 
@@ -177,7 +177,7 @@ namespace SecondSeat.UI
             _testBtn.HorizontalAlignment = HorizontalAlignment.Left;
             return Ui.Card(Ui.Stack(
                 Heading("Input test"),
-                Ui.Body("With the truck stopped in game: steers right, left, then centre, and shows what the game applied."),
+                Ui.Body("With the truck stopped in game: switches to the game, steers left, right, then centre, and shows what the game applied."),
                 _testBtn, _testOutput));
         }
 
@@ -276,6 +276,7 @@ namespace SecondSeat.UI
                 case HotkeyActions.SpeedDown: ChangeSpeed(-1); break;
                 case HotkeyActions.GapUp: ChangeGap(+0.5); break;
                 case HotkeyActions.GapDown: ChangeGap(-0.5); break;
+                case HotkeyActions.InputTest: if (_testBtn.IsEnabled) _ = RunInputTest(); break;
             }
         }
 
@@ -393,7 +394,7 @@ namespace SecondSeat.UI
                     _modeDetail.Text = $"Target {FormatSpeed(s.TargetSpeed)}." + WhyText(s);
                     break;
                 default:
-                    _modeText.Text = s.TestRunning ? "TESTING" : "OFF"; _modeText.Foreground = Ui.Text; _modeCard.BorderBrush = Ui.Line;
+                    _modeText.Text = s.TestRunning ? "TESTING" : s.Starting ? "STARTING..." : "OFF"; _modeText.Foreground = Ui.Text; _modeCard.BorderBrush = Ui.Line;
                     bool recent = s.LastHandBack != null && DateTime.UtcNow - s.LastHandBackUtc < TimeSpan.FromSeconds(20);
                     _modeDetail.Text = recent ? "Handed back: " + s.LastHandBack : "Press a button or your key bind to start.";
                     _modeDetail.Foreground = recent ? Ui.Red : Ui.Muted;

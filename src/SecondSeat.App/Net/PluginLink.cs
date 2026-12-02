@@ -93,6 +93,9 @@ namespace SecondSeat.Net
 
         public void Release() => Send("{\"type\":\"release\"}");
 
+        /// <summary>Arm the plugin. It only accepts this while the game window is in front.</summary>
+        public void Engage() => Send("{\"type\":\"engage\"}");
+
         private void Send(string line)
         {
             lock (_sendLock)
