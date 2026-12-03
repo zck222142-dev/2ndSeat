@@ -31,7 +31,8 @@ namespace SecondSeat.UI
         private Ellipse _gameDot;
         private TextBlock _modeText, _modeDetail;
         private Border _modeCard;
-        private Button _laneBtn, _fullBtn;
+        private Button _laneBtn, _fullBtn, _recordBtn;
+        private TextBlock _recordText;
         private TextBlock _speedValue, _gapValue, _liveText;
         private StackPanel _banners;
         private Border _updateBanner;
@@ -129,7 +130,12 @@ namespace SecondSeat.UI
             stop.MouseEnter += (_, __) => stop.BorderBrush = Ui.Red;   // keep it red
             stop.MouseLeave += (_, __) => stop.BorderBrush = Ui.Red;
 
-            _modeCard = Ui.Card(Ui.Stack(_modeText, _modeDetail, Ui.Row(_laneBtn, _fullBtn, stop)));
+            _recordBtn = Ui.Secondary("● Record drive", ToggleRecording);
+            _recordText = new TextBlock { Foreground = Ui.Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
+                Text = "Records pictures + everything 2nd|Seat sees for a drive, into one zip you can send." };
+            var recRow = Ui.Row(_recordBtn);
+            recRow.Margin = new Thickness(0, 10, 0, 0);
+            _modeCard = Ui.Card(Ui.Stack(_modeText, _modeDetail, Ui.Row(_laneBtn, _fullBtn, stop), recRow, _recordText));
             _modeCard.BorderThickness = new Thickness(2);
             return _modeCard;
         }
@@ -447,6 +453,7 @@ namespace SecondSeat.UI
                 case HotkeyActions.GapUp: ChangeGap(+0.5); break;
                 case HotkeyActions.GapDown: ChangeGap(-0.5); break;
                 case HotkeyActions.InputTest: if (_testBtn.IsEnabled) _ = RunInputTest(); break;
+                case HotkeyActions.Record: ToggleRecording(); break;
             }
         }
 
@@ -588,6 +595,43 @@ namespace SecondSeat.UI
             RefreshTuning();   // units follow the game
             RefreshMap(s);
             RefreshVision();
+            RefreshRecording();
+        }
+
+        private async void ToggleRecording()
+        {
+            var rec = _engine.Recorder;
+            if (!rec.Recording)
+            {
+                rec.Start(_settings);
+                System.Media.SystemSounds.Asterisk.Play();
+                return;
+            }
+            _recordBtn.IsEnabled = false;
+            _recordText.Text = "Saving the recording...";
+            var path = await Task.Run(() => rec.Stop());
+            _recordBtn.IsEnabled = true;
+            if (path == null) return;
+            double mb = System.IO.File.Exists(path) ? new System.IO.FileInfo(path).Length / 1048576.0 : 0;
+            _recordText.Text = $"Saved: {System.IO.Path.GetFileName(path)} ({mb:0.0} MB). Send this file.";
+            try { System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\""); } catch { }
+        }
+
+        private void RefreshRecording()
+        {
+            var rec = _engine.Recorder;
+            if (rec.Recording)
+            {
+                var t = DateTime.UtcNow - rec.StartedUtc;
+                _recordBtn.Content = "■ Stop & save";
+                _recordBtn.BorderBrush = Ui.Red;
+                _recordText.Text = $"Recording {t:m\\:ss} · {rec.Pictures} pictures (stops by itself after {Recorder.MaxLength.TotalMinutes:0} min)";
+            }
+            else
+            {
+                _recordBtn.Content = "● Record drive";
+                _recordBtn.BorderBrush = Ui.Line;
+            }
         }
 
         private void RefreshMap(EngineStatus s)

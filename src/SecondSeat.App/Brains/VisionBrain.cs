@@ -82,6 +82,9 @@ namespace SecondSeat.Brains
         private volatile string _captureState = "Waiting for the game window...";
 
         public VisionReport Latest => _latest;
+
+        /// <summary>Raised after each picture is processed (on the capture thread).</summary>
+        public event Action<CaptureFrame, VisionReport> FrameProcessed;
         public double ProcessMs => _processMs;
         public string CaptureState => _captureState;
         public double FramesPerSecond
@@ -200,6 +203,7 @@ namespace SecondSeat.Brains
                 Scene = _lastScene,
             };
             _processMs = _processMs * 0.8 + sw.Elapsed.TotalMilliseconds * 0.2;
+            try { FrameProcessed?.Invoke(f, _latest); } catch (Exception ex) { Log.Write("Frame listener: " + ex.Message); }
         }
 
         /// <summary>

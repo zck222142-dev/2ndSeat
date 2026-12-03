@@ -49,6 +49,8 @@ namespace SecondSeat.Core
         private volatile bool _mapBuilding, _mapLoading, _mapStale;
         private string _mapTriedGame;
         private readonly VisionBrain _vision;
+        public Recorder Recorder { get; } = new Recorder();
+        private int _loopCount;
         public VisionBrain Vision => _vision;
         private readonly Arbiter _arbiter = new Arbiter();
         private readonly Settings _settings;
@@ -68,6 +70,7 @@ namespace SecondSeat.Core
         {
             _settings = settings;
             _vision = new VisionBrain(settings, () => _link.Latest, () => _horizon);
+            _vision.FrameProcessed += (f, rep) => Recorder.AddPicture(f, rep, _link.Latest, _horizon, _arbiter.Mode);
             _link.Notice += m => Notice?.Invoke(m);
         }
 
@@ -189,6 +192,7 @@ namespace SecondSeat.Core
                         var horizon = truck == null ? null : _map.Look(truck);
                         _horizon = horizon;
                         var decision = _arbiter.Decide(truck, horizon, _vision.Latest);
+                        if (Recorder.Recording && ++_loopCount % 3 == 0) Recorder.AddTelemetry(truck, _arbiter.Mode, decision);
 
                         // The plugin let go by itself (game window lost focus, menu, watchdog).
                         if (_arbiter.Mode != DriveMode.Off && truck != null && !truck.Engaged
