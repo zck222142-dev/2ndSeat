@@ -66,6 +66,16 @@ namespace SecondSeat.Vision
         private double _conf;
         private DateTime _now, _lastBothUtc = DateTime.MinValue, _lastSeenUtc = DateTime.MinValue;
 
+        // Hills: the far calibration points are moved up/down the picture (pitch) so the lane keeps
+        // its width far ahead. Learned slowly from pictures where both lines are clear.
+        private double _pitchOffset, _appliedPitch;   // picture pixels
+        private double[] _h;                          // top-down -> picture, as currently built
+        private int _frameW, _frameH;
+
+        /// <summary>Shape the map expects for the lane centre in the top-down picture (A, B; C ignored),
+        /// or invalid when the map has no advice. Set before each Process call.</summary>
+        public LineFit MapShape;
+
         public bool Calibrated => _quad != null;
 
         /// <summary>Points in 0..1 of the picture: near-left, near-right, far-left, far-right (x, y each).</summary>
@@ -74,6 +84,7 @@ namespace SecondSeat.Vision
             _quad = quad != null && quad.Length == 8 ? (float[])quad.Clone() : null;
             _srcIndex = null;
             _prevL = default; _prevR = default; _conf = 0; _widthPx = LanePx;
+            _pitchOffset = 0; _appliedPitch = 0;
         }
 
         // ------------------------------------------------------------------ 1. top-down warp
@@ -81,12 +92,14 @@ namespace SecondSeat.Vision
         private void BuildMap(int fw, int fh)
         {
             var q = _quad;
+            double p = _pitchOffset;
             var src = new (double X, double Y)[]
             {
-                (q[0] * fw, q[1] * fh), (q[2] * fw, q[3] * fh), (q[4] * fw, q[5] * fh), (q[6] * fw, q[7] * fh),
+                (q[0] * fw, q[1] * fh), (q[2] * fw, q[3] * fh), (q[4] * fw, q[5] * fh + p), (q[6] * fw, q[7] * fh + p),
             };
             var dst = new (double U, double V)[] { (LaneLeftX, H - 1), (LaneRightX, H - 1), (LaneLeftX, 0), (LaneRightX, 0) };
             var h = Homography(dst, src);   // top-down (u, v) -> picture (x, y)
+            _h = h; _frameW = fw; _frameH = fh; _appliedPitch = p;
 
             var map = new int[W * H];
             for (int v = 0; v < H; v++)
@@ -138,7 +151,7 @@ namespace SecondSeat.Vision
             var res = new LaneResult { TopDown = new byte[W * H], Marks = new byte[W * H] };
             _now = f.CapturedUtc;
             if (_quad == null) { res.Status = "Not calibrated"; return res; }
-            if (_srcIndex == null || _mapW != f.Width || _mapH != f.Height || _stride != f.Stride)
+            if (_srcIndex == null || _mapW != f.Width || _mapH != f.Height || _stride != f.Stride || Math.Abs(_pitchOffset - _appliedPitch) > 0.5)
             {
                 _stride = f.Stride;
                 try { BuildMap(f.Width, f.Height); }
@@ -214,8 +227,10 @@ namespace SecondSeat.Vision
                     if (rows >= 5) res.Marks[i] = raw[i];
                 }
 
-            // 3. Candidate lines.
-            res.Candidates = FindCandidates(res.Marks);
+            // 3. Candidate lines (also always try where our lane's lines should be).
+            var seeds = new List<int> { LaneLeftX, LaneRightX };
+            if (_prevL.Valid && _prevR.Valid) { seeds.Add((int)Math.Round(_prevL.X(0))); seeds.Add((int)Math.Round(_prevR.X(0))); }
+            res.Candidates = FindCandidates(res.Marks, seeds);
 
             // 4. Pick our lane.
             Choose(res, mean);
@@ -235,14 +250,14 @@ namespace SecondSeat.Vision
 
         // ------------------------------------------------------------------ 3. candidates
 
-        private static List<Candidate> FindCandidates(byte[] marks)
+        private static List<Candidate> FindCandidates(byte[] marks, List<int> seeds)
         {
-            // Paint per column in the bottom 45%, lightly smoothed.
+            // Paint per column over the whole height (dashes may be missing near the truck), smoothed.
             var col = new double[W];
             for (int u = 0; u < W; u++)
             {
                 int c = 0;
-                for (int v = (int)(H * 0.55); v < H; v++) if (marks[v * W + u] != 0) c++;
+                for (int v = 0; v < H; v++) if (marks[v * W + u] != 0) c++;
                 col[u] = c;
             }
             var sm = new double[W];
@@ -263,6 +278,7 @@ namespace SecondSeat.Vision
                 if (chosen.Count >= 8) break;
             }
 
+            foreach (var sd in seeds) if (sd > 1 && sd < W - 2) chosen.Add(sd);
             var list = new List<Candidate>();
             foreach (var x in chosen)
             {
@@ -299,18 +315,30 @@ namespace SecondSeat.Vision
             return merged;
         }
 
-        /// <summary>Follow one line upward with narrow windows that lock onto the strongest stripe.</summary>
+        /// <summary>Follow one line upward. Each window looks where the line so far is heading
+        /// (so curves and slanted lines are followed), locking onto the strongest stripe near there.</summary>
         private static Candidate Follow(byte[] marks, int startX)
         {
             var xs = new List<double>(); var ys = new List<double>();
+            var centres = new List<(double Y, double X)>();
             int hits = 0, yellow = 0, total = 0;
-            double cx = startX, step = 0;
+            double cx = startX;
             for (int win = 0; win < NWin; win++)
             {
                 int yTop = H - (win + 1) * WinH, yBot = H - win * WinH;
-                int x0 = (int)Math.Max(1, cx - WinHalf), x1 = (int)Math.Min(W - 2, cx + WinHalf);
-                // Strongest column (with neighbours) inside the window, but stay on our own stripe
-                // when a neighbour (the other half of a double line) is only about as strong.
+                double yMid = win * WinH + WinH / 2.0;
+                double pred = cx;
+                if (centres.Count >= 2)
+                {
+                    // Straight line through the last few window centres.
+                    int from = Math.Max(0, centres.Count - 4), n = centres.Count - from;
+                    double sy = 0, sx = 0, syy = 0, sxy = 0;
+                    for (int k = from; k < centres.Count; k++) { var (y, x) = centres[k]; sy += y; sx += x; syy += y * y; sxy += y * x; }
+                    double den = n * syy - sy * sy;
+                    if (Math.Abs(den) > 1e-9) { double b = (n * sxy - sy * sx) / den; pred = (sx - b * sy) / n + b * yMid; }
+                }
+                int x0 = (int)Math.Max(1, pred - WinHalf - 1), x1 = (int)Math.Min(W - 2, pred + WinHalf + 1);
+                if (x1 < x0) break;
                 int bestU = -1, bestCount = 0, nearU = -1, nearCount = 0;
                 for (int u = x0; u <= x1; u++)
                 {
@@ -319,12 +347,13 @@ namespace SecondSeat.Vision
                         for (int du = -1; du <= 1; du++)
                             if (marks[v * W + u + du] != 0) c++;
                     if (c > bestCount) { bestCount = c; bestU = u; }
-                    if (Math.Abs(u - cx) <= 3 && c > nearCount) { nearCount = c; nearU = u; }
+                    if (Math.Abs(u - pred) <= 3 && c > nearCount) { nearCount = c; nearU = u; }
                 }
                 if (nearU >= 0 && nearCount >= bestCount * 0.7) { bestU = nearU; bestCount = nearCount; }
                 if (bestCount >= 3)
                 {
                     hits++;
+                    centres.Add((yMid, bestU));
                     for (int v = yTop; v < yBot; v++)
                         for (int u = Math.Max(0, bestU - 2); u <= Math.Min(W - 1, bestU + 2); u++)
                         {
@@ -333,10 +362,9 @@ namespace SecondSeat.Vision
                             xs.Add(u); ys.Add(H - 1 - v); total++;
                             if (m == 128) yellow++;
                         }
-                    step = Math.Clamp(bestU - cx, -3, 3);   // lane lines run nearly straight up; a road turning off sideways escapes
                     cx = bestU;
                 }
-                else cx += step;   // carry on through gaps (dashed lines)
+                else cx = pred;   // gap (dashed line): carry on where the line was heading
                 if (cx < 0 || cx >= W) break;
             }
             if (hits < 3 || xs.Count < 6) return null;
@@ -368,7 +396,8 @@ namespace SecondSeat.Vision
                     double parallel = Math.Abs(wMid - w0) / expW;
                     double cont = havePrev ? (Math.Abs(a.X0 - _prevL.X(0)) + Math.Abs(b.X0 - _prevR.X(0))) / expW : 0.3;
                     double score = Math.Abs(w0 - expW) / expW * 2 + Math.Min(parallel, 1) * 1.5
-                                 + (2.0 * NWin - a.Hits - b.Hits) / (2.0 * NWin) + Math.Min(cont, 1.5);
+                                 + (2.0 * NWin - a.Hits - b.Hits) / (2.0 * NWin) + Math.Min(cont, 1.5)
+                                 + MapDisagreement((a.Fit.A + b.Fit.A) / 2, (a.Fit.B + b.Fit.B) / 2);
                     if (score < bestScore) { bestScore = score; bestA = a; bestB = b; bestParallel = parallel; bestW = w0; }
                 }
 
@@ -381,9 +410,11 @@ namespace SecondSeat.Vision
                 res.LeftHits = bestA.Hits; res.RightHits = bestB.Hits;
                 res.WidthPx = bestW;
                 _widthPx = Math.Clamp(_widthPx * 0.95 + bestW * 0.05, LanePx * 0.75, LanePx * 1.3);
-                conf = Math.Min(1, (bestA.Hits + bestB.Hits) / (2.0 * 9)) * (1 - Math.Abs(bestW - expW) / expW);
+                conf = Math.Min(1, (bestA.Hits + bestB.Hits) / (2.0 * 9)) * (1 - Math.Abs(bestW - expW) / expW)
+                     * Math.Clamp(1 - bestParallel * 1.5, 0.4, 1);
                 res.Status = bestA.Double || bestB.Double ? "Both lines (double line)" : "Both lines";
                 _lastBothUtc = _now;
+                if (bestA.Hits >= 6 && bestB.Hits >= 6) LearnPitch(left, right);
             }
             else
             {
@@ -429,6 +460,16 @@ namespace SecondSeat.Vision
             }
             if (res.LeftReal || res.RightReal) _lastSeenUtc = _now;
 
+            // The map's idea of the road's shape (curves) is a strong check: vision picking the
+            // wrong lines usually bends the wrong way.
+            if (left.Valid && right.Valid && MapShape.Valid)
+            {
+                double dis = MapDisagreement((left.A + right.A) / 2, (left.B + right.B) / 2);
+                double agree = Math.Clamp(1.3 - dis, 0.3, 1);
+                conf *= agree;
+                if (agree < 0.75) res.Status += " · doesn't match the map's road shape";
+            }
+
             if (left.Valid && right.Valid)
             {
                 // Smooth with the last picture unless the lane jumped (a lane change happened).
@@ -445,6 +486,50 @@ namespace SecondSeat.Vision
             res.Confidence = Math.Clamp(_conf, 0, 1);
         }
 
+        /// <summary>How differently (in lane widths, at the far end) a centre line of shape (a, b)
+        /// bends compared with what the map expects. 0 when the map has no advice.</summary>
+        private double MapDisagreement(double a, double b)
+        {
+            if (!MapShape.Valid) return 0;
+            double y = H - 1;
+            double dx = (a - MapShape.A) * y * y + (b - MapShape.B) * y;
+            return Math.Abs(dx) / LanePx;
+        }
+
+        /// <summary>
+        /// Hills: find the picture row where the lane is as wide as at calibration's far row and move
+        /// the far calibration points there (slowly). Straight-ahead x stays, so curves still show.
+        /// </summary>
+        private void LearnPitch(LineFit left, LineFit right)
+        {
+            if (_h == null || _quad == null) return;
+            // Both lines back in picture coordinates, then a straight line x = a·y + b for each.
+            var (aL, bL) = PictureLine(left);
+            var (aR, bR) = PictureLine(right);
+            if (Math.Abs(aR - aL) < 1e-6) return;
+            double yFar = _quad[5] * _frameH, wFar = (_quad[6] - _quad[4]) * _frameW;
+            double y = (wFar - (bR - bL)) / (aR - aL);
+            double target = Math.Clamp(y - yFar, -0.08 * _frameH, 0.08 * _frameH);
+            _pitchOffset = _pitchOffset * 0.85 + target * 0.15;
+        }
+
+        private (double A, double B) PictureLine(LineFit f)
+        {
+            double sy = 0, sx = 0, syy = 0, sxy = 0; int n = 0;
+            for (int k = 0; k < 10; k++)
+            {
+                double v = (H - 1) - k * (H * 0.7 / 9);     // bottom 70% of the top-down picture
+                double u = f.X(H - 1 - v);
+                double d = _h[6] * u + _h[7] * v + 1;
+                double x = (_h[0] * u + _h[1] * v + _h[2]) / d, y = (_h[3] * u + _h[4] * v + _h[5]) / d;
+                sy += y; sx += x; syy += y * y; sxy += y * x; n++;
+            }
+            double den = n * syy - sy * sy;
+            if (Math.Abs(den) < 1e-9) return (0, sx / n);
+            double a = (n * sxy - sy * sx) / den;
+            return (a, (sx - a * sy) / n);
+        }
+
         private static LineFit Blend(LineFit now, LineFit prev)
         {
             const double k = 0.55;
@@ -453,6 +538,7 @@ namespace SecondSeat.Vision
 
         private void Decay(LaneResult res)
         {
+            _pitchOffset *= 0.95;
             _conf *= 0.5;
             res.Confidence = _conf;
             _prevL = default; _prevR = default;

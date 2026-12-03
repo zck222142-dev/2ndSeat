@@ -61,6 +61,7 @@ namespace SecondSeat.Brains
     {
         private readonly Settings _settings;
         private readonly Func<TruckState> _truck;
+        private readonly Func<Horizon> _map;
         private readonly GameCapture _capture = new GameCapture();
         private readonly LaneDetector _detector = new LaneDetector();
         private readonly System.Threading.Timer _watch;
@@ -89,10 +90,11 @@ namespace SecondSeat.Brains
         /// <summary>Last raw picture, kept for calibration.</summary>
         public CaptureFrame LastFrame { get; private set; }
 
-        public VisionBrain(Settings settings, Func<TruckState> truck)
+        public VisionBrain(Settings settings, Func<TruckState> truck, Func<Horizon> map = null)
         {
             _settings = settings;
             _truck = truck;
+            _map = map ?? (() => null);
             _capture.FrameReady += OnFrame;
             _watch = new System.Threading.Timer(_ => Watch(), null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         }
@@ -140,8 +142,9 @@ namespace SecondSeat.Brains
             LastFrame = f;
             lock (_frameTimes) _frameTimes.Enqueue(DateTime.UtcNow);
 
-            var lane = _detector.Process(f);
             var truck = _truck();
+            _detector.MapShape = MapShapeFor(truck, _map());
+            var lane = _detector.Process(f);
             var path = new List<PathPoint>();
             float? offset = null;
             double see = 0;
@@ -175,6 +178,52 @@ namespace SecondSeat.Brains
                 Lane = lane,
             };
             _processMs = _processMs * 0.8 + sw.Elapsed.TotalMilliseconds * 0.2;
+        }
+
+        /// <summary>
+        /// The road shape the map expects, drawn into vision's top-down picture: the map's path
+        /// ahead in truck terms, fitted as x = A·y² + B·y. Only the bend matters (not the sideways
+        /// position, which the map only knows roughly).
+        /// </summary>
+        private LineFit MapShapeFor(TruckState truck, Horizon map)
+        {
+            if (truck == null || map?.Readout?.OnRoad != true || map.Path == null || map.Path.Count < 3) return default;
+            double near = _settings.VisionNear, far = _settings.VisionFar;
+            double pxPerM = LaneDetector.LanePx / Math.Max(2.0, _settings.LaneWidth);
+            var (fx, fz) = truck.Forward;
+            double lx = fz, lz = -fx;
+            var xs = new List<double>(); var ys = new List<double>();
+            foreach (var p in map.Path)
+            {
+                double rx = p.X - truck.X, rz = p.Z - truck.Z;
+                double ahead = rx * fx + rz * fz, lateral = rx * lx + rz * lz;
+                if (ahead < near - 5 || ahead > far + 5) continue;
+                ys.Add((ahead - near) / (far - near) * (LaneDetector.H - 1));
+                xs.Add(LaneDetector.W / 2.0 - lateral * pxPerM);
+            }
+            if (xs.Count < 3) return default;
+            // Least squares x = a·y² + b·y + c.
+            double s0 = xs.Count, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
+            for (int i = 0; i < xs.Count; i++)
+            {
+                double y = ys[i], y2 = y * y;
+                s1 += y; s2 += y2; s3 += y2 * y; s4 += y2 * y2; t0 += xs[i]; t1 += xs[i] * y; t2 += xs[i] * y2;
+            }
+            var m = new double[,] { { s4, s3, s2, t2 }, { s3, s2, s1, t1 }, { s2, s1, s0, t0 } };
+            for (int c = 0; c < 3; c++)
+            {
+                int piv = c;
+                for (int r = c + 1; r < 3; r++) if (Math.Abs(m[r, c]) > Math.Abs(m[piv, c])) piv = r;
+                if (Math.Abs(m[piv, c]) < 1e-9) return default;
+                if (piv != c) for (int k = 0; k < 4; k++) (m[c, k], m[piv, k]) = (m[piv, k], m[c, k]);
+                for (int r = 0; r < 3; r++)
+                {
+                    if (r == c) continue;
+                    double f = m[r, c] / m[c, c];
+                    for (int k = c; k < 4; k++) m[r, k] -= f * m[c, k];
+                }
+            }
+            return new LineFit { A = m[0, 3] / m[0, 0], B = m[1, 3] / m[1, 1], C = 0, Valid = true };
         }
 
         public void Dispose()

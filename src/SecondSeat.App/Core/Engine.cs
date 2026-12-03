@@ -67,7 +67,7 @@ namespace SecondSeat.Core
         public Engine(Settings settings)
         {
             _settings = settings;
-            _vision = new VisionBrain(settings, () => _link.Latest);
+            _vision = new VisionBrain(settings, () => _link.Latest, () => _horizon);
             _link.Notice += m => Notice?.Invoke(m);
         }
 
