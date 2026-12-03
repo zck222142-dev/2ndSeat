@@ -53,6 +53,10 @@ namespace SecondSeat.Brains
         private readonly PurePursuit _steer = new PurePursuit();
         private readonly SpeedController _speed = new SpeedController();
         private DriveCommand _last = DriveCommand.Coast;
+        private double _smoothTarget = double.NaN;   // target speed after comfort limits
+
+        public const double ComfortSlowDown = 1.2;   // m/s per second: how fast the target may drop
+        public const double ComfortSpeedUp = 0.8;    // m/s per second: how fast it may rise
         private DateTime _lastUpdate = DateTime.UtcNow;
 
         /// <summary>Oldest vision picture we accept: a bit more than two scan intervals.</summary>
@@ -87,6 +91,9 @@ namespace SecondSeat.Brains
                 double hold = SetSpeed;
                 if (truck.SpeedLimit > 0) hold = Math.Min(hold, truck.SpeedLimit);
                 if (map?.Readout?.OnRoad == true) hold = Math.Min(hold, map.ComfortSpeed);
+                if (double.IsNaN(_smoothTarget)) _smoothTarget = Math.Max(truck.Speed, 0);
+                _smoothTarget = hold < _smoothTarget ? Math.Max(hold, _smoothTarget - ComfortSlowDown * dt) : Math.Min(hold, _smoothTarget + ComfortSpeedUp * dt);
+                hold = _smoothTarget;
                 var (th, br) = _speed.Update(truck.Speed, hold, dt);
                 _last = new DriveCommand(0, th, br);
                 return new Decision { Command = _last, TargetSpeed = hold, Why = why };
@@ -148,6 +155,13 @@ namespace SecondSeat.Brains
             if (vision.Hazard) { target = Math.Min(target, 8); why.Add(vision.HazardKind ?? "hazard ahead"); }
 
             target = Math.Max(0, target);
+            // A wobble in vision or a sudden lower number must never mean slamming the brakes:
+            // the target speed glides down (and up) at a comfortable rate.
+            if (double.IsNaN(_smoothTarget)) _smoothTarget = Math.Max(truck.Speed, 0);
+            _smoothTarget = target < _smoothTarget
+                ? Math.Max(target, _smoothTarget - ComfortSlowDown * dt)
+                : Math.Min(target, _smoothTarget + ComfortSpeedUp * dt);
+            target = _smoothTarget;
             var (throttle, brake) = _speed.Update(truck.Speed, target, dt);
             _last = new DriveCommand(steer.Value, throttle, brake);
             return new Decision { Command = _last, TargetSpeed = target, Why = why };
@@ -157,6 +171,7 @@ namespace SecondSeat.Brains
         {
             _speed.Reset();
             _last = DriveCommand.Coast;
+            _smoothTarget = double.NaN;
             return reason == null ? new Decision() : Decision.HandBack(reason);
         }
 
