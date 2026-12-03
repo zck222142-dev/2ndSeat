@@ -159,7 +159,7 @@ namespace SecondSeat.Brains
             // our lane is, compare with the map, and correct the fast tracker if it's wandered off.
             if (++_frameCount % SecondLookEvery == 0)
             {
-                var scene = _scene.Analyze(lane, _detector, _settings.VisionNear, _settings.VisionFar, f.CapturedUtc);
+                var scene = _scene.Analyze(f, lane, _detector, _settings.VisionNear, _settings.VisionFar, f.CapturedUtc);
                 var map = _map();
                 if (map?.Readout?.OnRoad == true && map.Readout.LookFromGame && scene.SawLeftEdge &&
                     scene.VisibleLanesOurWay > 0 && map.Readout.LaneCount > 0 && scene.VisibleLanesOurWay > map.Readout.LaneCount)

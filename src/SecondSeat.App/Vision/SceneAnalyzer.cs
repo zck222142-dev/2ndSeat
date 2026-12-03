@@ -36,27 +36,66 @@ namespace SecondSeat.Vision
         public string MergeSide;          // lines coming together
         public bool TrackerReset;         // this look moved the fast tracker to the lane it found
         public string Summary = "";       // "2 lanes · you're in lane 2 · exit right in 60 m"
+
+        // The wide top-down picture this look used (whole road width), for the window.
+        public byte[] WideGrey, WideMarks;
     }
 
     /// <summary>
-    /// The second look: every few pictures, a slower pass over the whole top-down picture that
-    /// doesn't assume where the lane is. It finds every line, works out what kind it is (solid,
+    /// The second look: every few pictures, a slower pass that doesn't assume where the lane is.
+    /// It makes its own WIDE top-down picture from the whole game picture (7 lane widths across,
+    /// instead of the 3 the fast tracker uses), so neighbouring lanes, shoulders and exits are in view. It finds every line, works out what kind it is (solid,
     /// dashed, yellow, double), groups lines into lanes, finds our lane, and spots exits and
     /// merges from the shape (lines spreading apart or coming together). If it keeps finding our
     /// lane somewhere other than where the fast tracker is, it moves the tracker.
     /// </summary>
     public sealed class SceneAnalyzer
     {
-        private const int W = LaneDetector.W, H = LaneDetector.H;
+        public const int Side = 2 * LaneDetector.LanePx;     // extra width each side: 2 lane widths
+        public const int WideW = LaneDetector.W + 2 * Side;   // 420 = 7 lane widths
+        private const int W = WideW, H = LaneDetector.H;
         private const double TruckX = W / 2.0;
         private int _disagreeCount;
 
-        public SceneLayout Analyze(LaneResult fast, LaneDetector detector, double nearM, double farM, DateTime now)
+        private int[] _map;
+        private double[] _mapFor;
+        private int _mapW, _mapH, _mapStride;
+
+        public SceneLayout Analyze(CaptureFrame f, LaneResult fast, LaneDetector detector, double nearM, double farM, DateTime now)
         {
             var scene = new SceneLayout { TakenUtc = now };
-            if (fast?.Marks == null) { scene.Summary = "Nothing to look at yet"; return scene; }
-            var marks = fast.Marks;
+            var h = detector.Homography;
+            if (f == null || h == null || fast?.Marks == null) { scene.Summary = "Nothing to look at yet"; return scene; }
             double expW = detector.LaneWidthPx;
+
+            // Wide top-down picture: same view as the fast tracker, extended 2 lanes each side.
+            if (!ReferenceEquals(_mapFor, h) || _mapW != f.Width || _mapH != f.Height || _mapStride != f.Stride)
+            {
+                _map = new int[W * H];
+                for (int v = 0; v < H; v++)
+                    for (int uw = 0; uw < W; uw++)
+                    {
+                        double u = uw - Side;
+                        double d = h[6] * u + h[7] * v + 1;
+                        int x = (int)Math.Round((h[0] * u + h[1] * v + h[2]) / d);
+                        int y = (int)Math.Round((h[3] * u + h[4] * v + h[5]) / d);
+                        _map[v * W + uw] = d > 0 && x >= 0 && y >= 0 && x < f.Width && y < f.Height ? y * f.Stride + x * 4 : -1;
+                    }
+                _mapFor = h; _mapW = f.Width; _mapH = f.Height; _mapStride = f.Stride;
+            }
+            var grey = new byte[W * H]; var yel = new byte[W * H];
+            var px = f.Bgra;
+            for (int i = 0; i < W * H; i++)
+            {
+                int sIdx = _map[i];
+                if (sIdx < 0 || sIdx + 2 >= px.Length) continue;
+                int b = px[sIdx], g = px[sIdx + 1], r = px[sIdx + 2];
+                grey[i] = (byte)((b * 29 + g * 150 + r * 77) >> 8);
+                yel[i] = (byte)Math.Clamp((r + g) / 2 - b, 0, 255);
+            }
+            var marks = new byte[W * H];
+            LaneDetector.ComputeMarks(grey, yel, W, H, marks);
+            scene.WideGrey = grey; scene.WideMarks = marks;
 
             // 1. Every line in the picture.
             var raw = FindAllLines(marks);
@@ -137,13 +176,13 @@ namespace SecondSeat.Vision
             {
                 var lane = scene.Lanes[ours];
                 bool bothSeen = !lane.Left.Guessed && !lane.Right.Guessed;
-                double sceneMid = (lane.Left.X0 + lane.Right.X0) / 2;
+                double sceneMid = (lane.Left.X0 + lane.Right.X0) / 2 - Side;   // in the fast tracker's picture
                 double fastMid = fast.Center.Valid ? fast.Center.X(0) : double.NaN;
                 bool disagree = double.IsNaN(fastMid) || Math.Abs(sceneMid - fastMid) > expW * 0.35;
                 _disagreeCount = disagree && bothSeen ? _disagreeCount + 1 : 0;
                 if (_disagreeCount >= 3)
                 {
-                    detector.ForceLane(lane.Left.Fit, lane.Right.Fit);
+                    detector.ForceLane(Shift(lane.Left.Fit, -Side), Shift(lane.Right.Fit, -Side));
                     scene.TrackerReset = true;
                     _disagreeCount = 0;
                 }
@@ -153,6 +192,8 @@ namespace SecondSeat.Vision
             scene.Summary = Describe(scene);
             return scene;
         }
+
+        private static LineFit Shift(LineFit f, double dx) => new LineFit { A = f.A, B = f.B, C = f.C + dx, Valid = f.Valid };
 
         private static void NoteSplit(SceneLayout scene, SceneLine a, SceneLine b, double spread, double expW, double nearM, double farM)
         {
@@ -206,13 +247,13 @@ namespace SecondSeat.Vision
                 bool near = false;
                 foreach (var s in starts) if (Math.Abs(s - p.X) < 4) { near = true; break; }
                 if (!near) starts.Add(p.X);
-                if (starts.Count >= 12) break;
+                if (starts.Count >= 16) break;
             }
 
             var lines = new List<SceneLine>();
             foreach (var x in starts)
             {
-                var c = LaneDetector.Follow(marks, x);
+                var c = LaneDetector.Follow(marks, x, W);
                 if (c == null) continue;
                 int rows = 0, paint = 0, yellow = 0;
                 for (int v = 0; v < H; v++)

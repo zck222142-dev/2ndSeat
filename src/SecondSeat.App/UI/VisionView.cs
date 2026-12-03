@@ -37,12 +37,7 @@ namespace SecondSeat.UI
                 _px[i] = r.Marks[i] == 255 ? Rgb(63, 193, 201) : r.Marks[i] == 128 ? Rgb(230, 140, 40) : Rgb(g, g, g);
             }
             foreach (var c in r.Candidates) Line(c.Fit, Rgb(110, 110, 120), dashed: false, thin: true);
-            // Second look: lanes it found, lightly tinted (ours green, others blue), and its lines.
-            if (scene != null)
-            {
-                foreach (var lane in scene.Lanes) Tint(lane, lane.Ours ? Rgb(30, 70, 40) : Rgb(25, 35, 70));
-                foreach (var l in scene.Lines) Line(l.Fit, l.Yellow ? Rgb(200, 150, 40) : Rgb(170, 170, 180), dashed: l.Dashed, thin: true);
-            }
+            // (The second look has its own wide step-back view below.)
             if (r.Left.Valid) Line(r.Left, Rgb(242, 200, 60), dashed: !r.LeftReal);
             if (r.Right.Valid) Line(r.Right, Rgb(242, 200, 60), dashed: !r.RightReal);
             if (r.Center.Valid) Line(r.Center, Rgb(255, 255, 255));

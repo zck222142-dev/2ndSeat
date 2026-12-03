@@ -42,6 +42,7 @@ namespace SecondSeat.UI
         private Button _mapBuildBtn;
         private LaneView _laneView;
         private VisionView _visionView;
+        private SceneView _sceneView;
         private TextBlock _visionStatus, _visionInfo, _fpsValue;
         private Button _calibrateBtn, _captureModeBtn;
         private Button _testBtn;
@@ -158,11 +159,14 @@ namespace SecondSeat.UI
             viewRow.Children.Add(_visionView);
             viewRow.Children.Add(_visionInfo);
 
+            _sceneView = new SceneView { Margin = new Thickness(0, 6, 0, 0) };
+            var stepBack = new TextBlock { Text = "Step-back view (second look, whole road, every 6 pictures):", Foreground = Ui.Muted, FontSize = 12, Margin = new Thickness(0, 14, 0, 0) };
+
             RefreshFps();
             return Ui.Card(Ui.Stack(
                 Heading("What vision sees"),
                 Ui.Body("Vision drives the lane. Show it your lane once (any camera view), then check the white line follows your lane's middle."),
-                _visionStatus, fpsRow, buttons, viewRow));
+                _visionStatus, fpsRow, buttons, viewRow, stepBack, _sceneView));
         }
 
         private void ChangeFps(int dir)
@@ -228,6 +232,7 @@ namespace SecondSeat.UI
             _captureModeBtn.Content = _settings.CaptureWholeScreen ? "Capturing: whole screen" : "Capturing: game window";
 
             _visionView.Update(rep?.Lane, rep?.Scene);
+            _sceneView.Update(rep?.Scene);
             if (rep == null) { _visionInfo.Text = ""; return; }
             var conf = rep.Confidence;
             _visionInfo.Text =

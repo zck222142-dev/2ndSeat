@@ -78,6 +78,9 @@ namespace SecondSeat.Vision
 
         public bool Calibrated => _quad != null;
 
+        /// <summary>Top-down → picture map as currently built (null until the first picture).</summary>
+        internal double[] Homography => _h;
+
         /// <summary>Lane width in the top-down picture, as learned while driving.</summary>
         public double LaneWidthPx => _widthPx;
 
@@ -193,15 +196,35 @@ namespace SecondSeat.Vision
             double mean = (double)sum / Math.Max(1, valid);
             if (mean < 2) { res.Status = "Picture is black: set the game to borderless or windowed"; Decay(res); return res; }
 
-            // 2. Paint: stripes in brightness (relative) or in yellowness.
-            var ridge = new float[W * H];
-            var isYellow = new bool[W * H];
+            // 2. Paint: stripes in brightness (relative) or in yellowness, dots removed.
+            if (!ComputeMarks(g, yel, W, H, res.Marks)) { res.Status = "No lane paint visible"; Decay(res); return res; }
+
+            // 3. Candidate lines (also always try where our lane's lines should be).
+            var seeds = new List<int> { LaneLeftX, LaneRightX };
+            if (_prevL.Valid && _prevR.Valid) { seeds.Add((int)Math.Round(_prevL.X(0))); seeds.Add((int)Math.Round(_prevR.X(0))); }
+            res.Candidates = FindCandidates(res.Marks, seeds);
+
+            // 4. Pick our lane.
+            Choose(res, mean);
+            return res;
+        }
+
+        /// <summary>
+        /// Paint marks for a top-down picture of any width: thin stripes brighter than the road on
+        /// both sides (relative to local brightness) or clearly yellow, with an adaptive cut-off and
+        /// dots (reflectors, glare) removed. Writes 255 = white-ish, 128 = yellow into marks.
+        /// Returns false if there's nothing stripe-like at all.
+        /// </summary>
+        internal static bool ComputeMarks(byte[] g, byte[] yel, int w, int h, byte[] marks)
+        {
+            var ridge = new float[w * h];
+            var isYellow = new bool[w * h];
             var hist = new int[256];
             int positives = 0;
-            for (int v = 0; v < H; v++)
+            for (int v = 0; v < h; v++)
             {
-                int row = v * W;
-                for (int u = RidgeGap + 1; u < W - RidgeGap - 1; u++)
+                int row = v * w;
+                for (int u = RidgeGap + 1; u < w - RidgeGap - 1; u++)
                 {
                     double rg = Stripe(g, row, u, relative: true);
                     double ry = Stripe(yel, row, u, relative: false) * 1.5;
@@ -213,40 +236,53 @@ namespace SecondSeat.Vision
                     positives++;
                 }
             }
-            if (positives == 0) { res.Status = "No lane paint visible"; Decay(res); return res; }
+            if (positives == 0) return false;
             // Cut-off from the strongest ~5% of stripes, set low enough for faint paint on light
             // concrete; random texture that slips through is removed by the dot filter below.
-            int want = (int)(positives * 0.05), acc = 0, p95 = 255;
-            for (int k = 255; k >= 0; k--) { acc += hist[k]; if (acc >= want) { p95 = k; break; } }
-            double threshold = Math.Clamp(p95 * 0.6, 8, 25);
-            var raw = new byte[W * H];
-            for (int i = 0; i < W * H; i++)
-                if (ridge[i] >= threshold) raw[i] = (byte)(isYellow[i] ? 128 : 255);
+            // Worked out per lane-wide strip too, so faint paint next to strong edges (barriers,
+            // rails) still counts, but never below 60% of the whole-picture cut-off.
+            double global = Math.Clamp(Percentile95(hist, positives) * 0.6, 8, 25);
+            var colThreshold = new double[w];
+            for (int s0 = 0; s0 < w; s0 += LanePx)
+            {
+                int s1 = Math.Min(w, s0 + LanePx);
+                var sh = new int[256]; int sp = 0;
+                for (int v = 0; v < h; v++)
+                    for (int u = s0; u < s1; u++)
+                    {
+                        float rv = ridge[v * w + u];
+                        if (rv > 0) { sh[Math.Min(255, (int)rv)]++; sp++; }
+                    }
+                double t = sp > 0 ? Math.Max(global * 0.6, Math.Clamp(Percentile95(sh, sp) * 0.6, 8, 25)) : global;
+                for (int u = s0; u < s1; u++) colThreshold[u] = t;
+            }
+            var raw = new byte[w * h];
+            for (int i = 0; i < w * h; i++)
+                if (ridge[i] > 0 && ridge[i] >= colThreshold[i % w]) raw[i] = (byte)(isYellow[i] ? 128 : 255);
 
             // Drop dots (reflectors, cat's eyes, glare): paint has to run along the road for at
             // least 5 of the 7 rows around it (allowing a pixel of sideways drift).
-            for (int v = 3; v < H - 3; v++)
-                for (int u = 1; u < W - 1; u++)
+            for (int v = 3; v < h - 3; v++)
+                for (int u = 1; u < w - 1; u++)
                 {
-                    int i = v * W + u;
+                    int i = v * w + u;
                     if (raw[i] == 0) continue;
                     int rows = 0;
                     for (int dv = -3; dv <= 3; dv++)
                     {
-                        int j = (v + dv) * W + u;
+                        int j = (v + dv) * w + u;
                         if (raw[j - 1] != 0 || raw[j] != 0 || raw[j + 1] != 0) rows++;
                     }
-                    if (rows >= 5) res.Marks[i] = raw[i];
+                    if (rows >= 5) marks[i] = raw[i];
                 }
+            return true;
+        }
 
-            // 3. Candidate lines (also always try where our lane's lines should be).
-            var seeds = new List<int> { LaneLeftX, LaneRightX };
-            if (_prevL.Valid && _prevR.Valid) { seeds.Add((int)Math.Round(_prevL.X(0))); seeds.Add((int)Math.Round(_prevR.X(0))); }
-            res.Candidates = FindCandidates(res.Marks, seeds);
-
-            // 4. Pick our lane.
-            Choose(res, mean);
-            return res;
+        private static int Percentile95(int[] hist, int count)
+        {
+            int want = (int)(count * 0.05), acc = 0;
+            for (int k = 255; k >= 0; k--) { acc += hist[k]; if (acc >= want) return k; }
+            return 255;
         }
 
         /// <summary>How much brighter a pixel is than the road a few pixels to both sides.</summary>
@@ -330,7 +366,9 @@ namespace SecondSeat.Vision
 
         /// <summary>Follow one line upward. Each window looks where the line so far is heading
         /// (so curves and slanted lines are followed), locking onto the strongest stripe near there.</summary>
-        internal static Candidate Follow(byte[] marks, int startX)
+        internal static Candidate Follow(byte[] marks, int startX) => Follow(marks, startX, W);
+
+        internal static Candidate Follow(byte[] marks, int startX, int W)
         {
             var xs = new List<double>(); var ys = new List<double>();
             var centres = new List<(double Y, double X)>();
