@@ -41,6 +41,9 @@ namespace SecondSeat.UI
         private TextBlock _mapStatus, _mapReadout, _mapNotes;
         private Button _mapBuildBtn;
         private LaneView _laneView;
+        private VisionView _visionView;
+        private TextBlock _visionStatus, _visionInfo, _fpsValue;
+        private Button _calibrateBtn;
         private Button _testBtn;
 
         // Key bind capture
@@ -102,6 +105,7 @@ namespace SecondSeat.UI
             page.Children.Add(_banners);
 
             page.Children.Add(BuildDriveCard());
+            page.Children.Add(BuildVisionCard());
             page.Children.Add(BuildMapCard());
             page.Children.Add(BuildTuningCard());
             page.Children.Add(BuildLiveCard());
@@ -128,6 +132,80 @@ namespace SecondSeat.UI
             return _modeCard;
         }
 
+        private UIElement BuildVisionCard()
+        {
+            _visionStatus = Ui.Body("Vision: starting...", Ui.Text);
+            _fpsValue = BigValue();
+            _fpsValue.FontSize = 16; _fpsValue.MinWidth = 120;
+            var fpsRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            fpsRow.Children.Add(new TextBlock { Text = "Scan rate", Foreground = Ui.Text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) });
+            fpsRow.Children.Add(StepperRow(_fpsValue, () => ChangeFps(-1), () => ChangeFps(+1)));
+            fpsRow.Children.Add(new TextBlock { Text = "lower = lighter on slower PCs", Foreground = Ui.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) });
+
+            _calibrateBtn = Ui.Secondary("Show vision your lane", Calibrate);
+            _calibrateBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            _visionView = new VisionView { Margin = new Thickness(0, 12, 16, 0) };
+            _visionInfo = new TextBlock { Foreground = Ui.Muted, FontSize = 13, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0), MaxWidth = 260 };
+            var viewRow = new StackPanel { Orientation = Orientation.Horizontal };
+            viewRow.Children.Add(_visionView);
+            viewRow.Children.Add(_visionInfo);
+
+            RefreshFps();
+            return Ui.Card(Ui.Stack(
+                Heading("What vision sees"),
+                Ui.Body("Vision drives the lane. Show it your lane once (any camera view), then check the white line follows your lane's middle."),
+                _visionStatus, fpsRow, _calibrateBtn, viewRow));
+        }
+
+        private void ChangeFps(int dir)
+        {
+            var choices = Settings.FpsChoices;
+            int i = Array.IndexOf(choices, _settings.VisionFps);
+            if (i < 0) i = Array.IndexOf(choices, 30);
+            i = Math.Clamp(i + dir, 0, choices.Length - 1);
+            _settings.VisionFps = choices[i];
+            _settings.Save();
+            RefreshFps();
+        }
+
+        private void RefreshFps() => _fpsValue.Text = $"{_settings.VisionFps} per second";
+
+        private void Calibrate()
+        {
+            var frame = _engine.Vision.LastFrame;
+            if (frame == null)
+            {
+                MessageBox.Show("Vision hasn't got a picture from the game yet. Start the game (borderless or windowed) and try again.", "2nd|Seat");
+                return;
+            }
+            var win = new CalibrationWindow(frame) { Owner = this };
+            if (win.ShowDialog() == true && win.Quad != null)
+            {
+                _settings.VisionQuad = win.Quad;   // a new array: vision picks it up within a second
+                _settings.Save();
+            }
+        }
+
+        private void RefreshVision()
+        {
+            var v = _engine.Vision;
+            var rep = v.Latest;
+            bool calibrated = _settings.VisionQuad != null;
+            _visionStatus.Text = $"Vision: {v.CaptureState}" +
+                (v.FramesPerSecond > 0 ? $" · {v.FramesPerSecond:0} pictures/s · {v.ProcessMs:0} ms each" : "") +
+                (calibrated ? "" : "\nNot set up yet: press \"Show vision your lane\".");
+            _calibrateBtn.Content = calibrated ? "Show vision your lane again" : "Show vision your lane";
+
+            _visionView.Update(rep?.Lane);
+            if (rep == null) { _visionInfo.Text = ""; return; }
+            var conf = rep.Confidence;
+            _visionInfo.Text =
+                $"Sure      {conf:P0}{(conf >= 0.55 ? "" : "  (too low to drive)")}\n" +
+                $"Seeing    {rep.Status}\n" +
+                (rep.LaneOffset is float off ? $"Position  {Math.Abs(off):0.0} m {(off > 0.05 ? "left" : off < -0.05 ? "right" : "")} of centre\n" : "") +
+                $"\nTeal = paint found\nYellow = lane lines\nWhite = lane middle\nRed = your truck";
+        }
+
         private UIElement BuildMapCard()
         {
             _mapStatus = Ui.Body("Map: checking...", Ui.Text);
@@ -143,8 +221,8 @@ namespace SecondSeat.UI
             _mapReadout = new TextBlock { Foreground = Ui.Muted, FontSize = 13, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap };
             _mapNotes = new TextBlock { Foreground = Ui.Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), Opacity = 0.7 };
             return Ui.Card(Ui.Stack(
-                Heading("What the map sees"),
-                Ui.Body("Built once from your own game files (takes a few minutes). Drive normally and check the teal line sits in your lane."),
+                Heading("Map hints"),
+                Ui.Body("Optional helper: built once from your own game files, it warns about curves and junctions ahead and suggests speed. Vision does the actual lane keeping."),
                 _mapStatus, _mapBuildBtn, _laneView, _mapReadout, _mapNotes));
         }
 
@@ -472,6 +550,7 @@ namespace SecondSeat.UI
 
             RefreshTuning();   // units follow the game
             RefreshMap(s);
+            RefreshVision();
         }
 
         private void RefreshMap(EngineStatus s)

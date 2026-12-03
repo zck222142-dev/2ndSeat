@@ -78,6 +78,24 @@ namespace SecondSeat.Core
         /// <summary>Following distance in seconds.</summary>
         public double TimeGap { get; set; } = 3.0;
 
+        // ---- vision ----
+
+        /// <summary>Pictures per second vision looks at. Lower = lighter on slower PCs.</summary>
+        public int VisionFps { get; set; } = 30;
+
+        /// <summary>Your lane's lines in the game picture, 0..1: near-left, near-right, far-left, far-right (x, y).
+        /// Null = not calibrated yet. Replace the whole array to change it.</summary>
+        public float[] VisionQuad { get; set; }
+
+        /// <summary>Roughly how far ahead of the truck the near / far calibration points are, metres.</summary>
+        public double VisionNear { get; set; } = 6;
+        public double VisionFar { get; set; } = 30;
+
+        /// <summary>Lane width, metres (ATS lanes are about 3.7 m).</summary>
+        public double LaneWidth { get; set; } = 3.7;
+
+        public static readonly int[] FpsChoices = { 10, 15, 20, 30, 45, 60 };
+
         /// <summary>Defaults picked to stay clear of the game's own keys. Change them in the app.</summary>
         public static Dictionary<string, Hotkey> Defaults() => new Dictionary<string, Hotkey>
         {

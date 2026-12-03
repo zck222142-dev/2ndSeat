@@ -24,7 +24,8 @@ namespace SecondSeat.Control
         public double MaxSteerAngle = 0.6;      // radians at full lock (game value, to be measured)
         public double MinLookahead = 8;         // metres
         public double LookaheadSeconds = 1.2;   // extra lookahead per m/s of speed
-        public double SteerSign = 1;            // flip to -1 if the first test steers the wrong way
+        public double SteerSign = 1;            // confirmed in game: positive = left
+        public double MaxLookahead = 25;        // never look further than vision can see
 
         /// <summary>
         /// Returns steering -1..1, or null if the path is unusable (too short, behind us).
@@ -33,7 +34,7 @@ namespace SecondSeat.Control
         {
             if (path == null || path.Count < 2) return null;
 
-            double lookahead = Math.Max(MinLookahead, Math.Abs(truck.Speed) * LookaheadSeconds);
+            double lookahead = Math.Min(MaxLookahead, Math.Max(MinLookahead, Math.Abs(truck.Speed) * LookaheadSeconds));
             var (fx, fz) = truck.Forward;
 
             // First path point that is ahead of the truck and at least 'lookahead' away.

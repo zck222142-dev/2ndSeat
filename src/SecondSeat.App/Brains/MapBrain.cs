@@ -8,7 +8,9 @@ using SecondSeat.Core;
 namespace SecondSeat.Brains
 {
     /// <summary>
-    /// What the map brain expects ahead: the "warns ahead of time" brain.
+    /// What the map brain expects ahead: the "warns ahead of time" brain. Advice only: vision
+    /// drives the lane; the map suggests speed for curves, a lean before big curves, and warns
+    /// about junctions. If it doesn't know the road, it simply has no advice.
     /// </summary>
     public sealed class Horizon
     {
@@ -21,8 +23,12 @@ namespace SecondSeat.Brains
         /// <summary>Short reasons for the window / phone page, e.g. "curve in 300 m".</summary>
         public IReadOnlyList<string> Notes { get; init; }
 
-        /// <summary>False when the map can't guide here. The arbiter hands control back.</summary>
+        /// <summary>True when the map knows this road and has advice.</summary>
         public bool Usable { get; init; }
+
+        /// <summary>Suggested sideways lean in the lane before a big curve, metres, left positive
+        /// (towards the outside, because the trailer cuts in). 0 = none.</summary>
+        public double CurveBias { get; init; }
 
         /// <summary>Details for the window: which road and lane, how far off centre, etc.</summary>
         public MapReadout Readout { get; init; }
@@ -60,6 +66,8 @@ namespace SecondSeat.Brains
         public const double LookAhead = 400;          // metres of path to build
         public const double LateralAccel = 1.6;       // m/s² that feels fine in a truck
         public const double ComfortDecel = 1.0;       // m/s² to slow for a curve
+        public const double MaxLean = 0.3;            // metres towards the outside of big curves
+        public const double RoadMatch = 12;           // metres: how far from a road's lanes still counts as "on it"
         private const double CellSize = 100;
 
         private RoadNet _net;
@@ -133,19 +141,19 @@ namespace SecondSeat.Brains
         {
             var net = _net;
             if (net == null)
-                return NotUsable("Map not built yet: press Build map", truck, null);
+                return NotUsable("Map not built (optional: gives curve and junction hints)", truck, null);
             if (net.Game != truck.Game)
                 return NotUsable("Map is for the other game", truck, null);
 
             if (!LockLane) _lockedLane = -1;
             var fix = Locate(net, truck);
             if (fix == null)
-                return NotUsable("Not on a road the map knows", truck, new MapReadout { OnRoad = false });
+                return NotUsable("No map hints for this road", truck, new MapReadout { OnRoad = false });
             if (LockLane && _lockedLane < 0) _lockedLane = fix.Lane;
             _lastRoad = fix.RoadIdx;
 
             var walk = WalkAhead(net, fix, truck);
-            var (comfort, curveNote) = ComfortSpeed(walk.Points, truck);
+            var (comfort, curveNote, lean) = ComfortSpeed(walk.Points, truck);
             if (truck.SpeedLimit > 0) comfort = Math.Min(comfort, truck.SpeedLimit);
 
             var readout = new MapReadout
@@ -159,18 +167,11 @@ namespace SecondSeat.Brains
             if (curveNote != null) notes.Add(curveNote);
             if (walk.JunctionsCrossed > 0) notes.Add("through a junction ahead (map guess)");
 
-            // Need enough path for steering plus time to hand back calmly.
-            double needed = Math.Max(60, Math.Abs(truck.Speed) * 4);
-            if (walk.Length < needed)
-                return new Horizon
-                {
-                    Path = walk.Points, ComfortSpeed = comfort, Readout = readout, Usable = false,
-                    Notes = new[] { walk.JunctionIn != null ? $"Junction in {walk.JunctionIn:0} m: take over" : "Map runs out ahead" },
-                };
-            if (Math.Abs(fix.Offset) > fix.Look.LaneWidth * 0.75)
-                return new Horizon { Path = walk.Points, ComfortSpeed = comfort, Readout = readout, Usable = false, Notes = new[] { "Too far from the lane centre" } };
+            // Junction coming up: a heads-up only. Vision decides whether it can still see the lane.
+            if (walk.JunctionIn is double j && j < Math.Max(150, Math.Abs(truck.Speed) * 8))
+                notes.Add($"junction in {j:0} m");
 
-            return new Horizon { Path = walk.Points, ComfortSpeed = comfort, Notes = notes, Usable = true, Readout = readout };
+            return new Horizon { Path = walk.Points, ComfortSpeed = comfort, Notes = notes, Usable = true, Readout = readout, CurveBias = lean };
         }
 
         private static Horizon NotUsable(string why, TruckState truck, MapReadout readout) => new Horizon
@@ -258,7 +259,8 @@ namespace SecondSeat.Brains
                     }
                 }
 
-            if (best == null || Math.Abs(best.Offset) > Math.Max(2.5, best.Look.LaneWidth)) return null;
+            // Road-level match is enough: lanes in the map are only a guide.
+            if (best == null || Math.Abs(best.Offset) > RoadMatch) return null;
             return best;
         }
 
@@ -401,8 +403,9 @@ namespace SecondSeat.Brains
 
         // ------------------------------------------------------------------ 3. comfortable speed
 
-        private static (double Speed, string Note) ComfortSpeed(List<PathPoint> pts, TruckState truck)
+        private static (double Speed, string Note, double Lean) ComfortSpeed(List<PathPoint> pts, TruckState truck)
         {
+            double lean = 0;
             const double MaxSpeed = 40;
             double allowed = MaxSpeed, dist = 0;
             string note = null;
@@ -420,6 +423,15 @@ namespace SecondSeat.Brains
                 double vHere = Math.Sqrt(vCurve * vCurve + 2 * ComfortDecel * dist);
                 if (vHere < allowed) allowed = vHere;
                 if (k > tightest) { tightest = k; tightestAt = dist; }
+
+                // Lean to the outside when a big curve is close (within ~6 s) and tight (radius < 500 m).
+                if (lean == 0 && k > 1 / 500.0 && dist < Math.Max(60, Math.Abs(truck.Speed) * 6))
+                {
+                    var a = even[i - 2]; var b = even[i]; var c = even[i + 2];
+                    double dx = b.X - a.X, dz = b.Z - a.Z;
+                    bool turnsLeft = (c.X - b.X) * dz - (c.Z - b.Z) * dx > 0;   // (c-b) · left(b-a), left of (dx,dz) = (dz,-dx)
+                    lean = turnsLeft ? -MaxLean : MaxLean;                        // outside of a left curve is right
+                }
             }
             if (tightest > 1 / 600.0)
             {
@@ -427,7 +439,7 @@ namespace SecondSeat.Brains
                 if (vCurve < Math.Abs(truck.Speed) + 3)
                     note = $"curve in {tightestAt:0} m";
             }
-            return (allowed, note);
+            return (allowed, note, lean);
         }
 
         private static List<PathPoint> Resample(List<PathPoint> pts, double step)

@@ -48,7 +48,8 @@ namespace SecondSeat.Core
         private volatile string _mapState = "not built";
         private volatile bool _mapBuilding, _mapLoading, _mapStale;
         private string _mapTriedGame;
-        private readonly IVisionBrain _vision = new VisionBrain();
+        private readonly VisionBrain _vision;
+        public VisionBrain Vision => _vision;
         private readonly Arbiter _arbiter = new Arbiter();
         private readonly Settings _settings;
         private readonly object _gate = new object();
@@ -66,6 +67,7 @@ namespace SecondSeat.Core
         public Engine(Settings settings)
         {
             _settings = settings;
+            _vision = new VisionBrain(settings, () => _link.Latest);
             _link.Notice += m => Notice?.Invoke(m);
         }
 
@@ -179,6 +181,7 @@ namespace SecondSeat.Core
                     {
                         _arbiter.SetSpeed = _settings.SetSpeed;
                         _arbiter.TimeGapSeconds = _settings.TimeGap;
+                        _arbiter.VisionFps = _settings.VisionFps;
 
                         var truck = _link.Latest;
                         if (truck != null) EnsureMapFor(truck.Game);

@@ -5,7 +5,10 @@
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
     <StartupObject>SecondSeat.Program</StartupObject>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- Windows' own screen capture (Windows.Graphics.Capture). Built against a newer SDK so newer
+         options (no yellow border) are available; still runs on Windows 10 2004+. -->
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <RootNamespace>SecondSeat</RootNamespace>
     <AssemblyName>2ndSeat</AssemblyName>
     <Nullable>disable</Nullable>

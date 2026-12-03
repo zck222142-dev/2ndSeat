@@ -10,6 +10,26 @@
 | Can't see | Traffic, anything that moves | Far ahead, around corners |
 | Output | Path (lane centre + planned offset), comfort speed | Lane offset, lead car, hazards, confidence |
 
+## Roles (changed in v0.4)
+
+Vision is primary: it finds the lane and the truck steers along what it sees. The map is an
+advisor: comfortable speed for curves, a small lean to the outside before big curves, and
+junction warnings. If the map doesn't know the road it simply gives no hints; it never stops
+2nd|Seat by itself.
+
+## Vision v1
+
+- Windows.Graphics.Capture of the game window (borderless / windowed), at the scan rate set in
+  the app (10–60 per second).
+- Calibration: 4 clicks on your own lane's lines (near-left, near-right, far-left, far-right),
+  taken centred in the lane. Works with any camera view.
+- Top-down warp (our own homography) to 180×240, lane = 60 px wide in the middle.
+- Stripe filter: brighter than the road on both sides, divided by local brightness (works in
+  shade and with headlights). Threshold = max(15, mean + 2·std).
+- Sliding windows (12) per line, least-squares curve, smoothing with the last picture.
+- Confidence from how much of each line was seen, lane width, and jumps. Below 55%: hand back.
+  In full drive, lower confidence = slower (down to 70%).
+
 ## Arbiter rules (in order)
 
 1. **The player always wins.** Brake pressed = hand back.

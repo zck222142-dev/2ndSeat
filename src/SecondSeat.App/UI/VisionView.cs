@@ -1,0 +1,64 @@
+using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using SecondSeat.Vision;
+
+namespace SecondSeat.UI
+{
+    /// <summary>
+    /// "What vision sees": the top-down picture vision works on. Paint it found is teal,
+    /// the lane lines it fitted are yellow, the lane centre it would follow is white.
+    /// </summary>
+    public sealed class VisionView : Image
+    {
+        private readonly WriteableBitmap _bmp = new WriteableBitmap(LaneDetector.W, LaneDetector.H, 96, 96, PixelFormats.Bgr32, null);
+        private readonly int[] _px = new int[LaneDetector.W * LaneDetector.H];
+
+        public VisionView()
+        {
+            Source = _bmp;
+            Width = LaneDetector.W * 1.5;
+            Height = LaneDetector.H * 1.5;
+            Stretch = Stretch.Fill;
+            HorizontalAlignment = HorizontalAlignment.Left;
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
+        }
+
+        public void Update(LaneResult r)
+        {
+            const int W = LaneDetector.W, H = LaneDetector.H;
+            if (r?.TopDown == null) { Array.Clear(_px); Write(); return; }
+
+            for (int i = 0; i < W * H; i++)
+            {
+                int g = r.TopDown[i] / 2;   // dim the picture so the overlays stand out
+                _px[i] = r.Marks[i] != 0 ? Rgb(63, 193, 201) : Rgb(g, g, g);
+            }
+            if (r.Left.Valid) Line(r.Left, Rgb(242, 200, 60));
+            if (r.Right.Valid) Line(r.Right, Rgb(242, 200, 60));
+            if (r.Center.Valid) Line(r.Center, Rgb(255, 255, 255));
+
+            // Where the truck's centre is (calibrated with the truck centred in its lane).
+            for (int v = H - 12; v < H; v++) _px[v * W + W / 2] = Rgb(240, 80, 80);
+            Write();
+        }
+
+        private void Line(LineFit f, int colour)
+        {
+            const int W = LaneDetector.W, H = LaneDetector.H;
+            for (int v = 0; v < H; v++)
+            {
+                int x = (int)Math.Round(f.X(H - 1 - v));
+                for (int dx = 0; dx < 2; dx++)
+                    if (x + dx >= 0 && x + dx < W) _px[v * W + x + dx] = colour;
+            }
+        }
+
+        private static int Rgb(int r, int g, int b) => (r << 16) | (g << 8) | b;
+
+        private void Write() =>
+            _bmp.WritePixels(new Int32Rect(0, 0, LaneDetector.W, LaneDetector.H), _px, LaneDetector.W * 4, 0);
+    }
+}

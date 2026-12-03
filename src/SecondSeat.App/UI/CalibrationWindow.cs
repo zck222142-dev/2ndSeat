@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Generic;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using SecondSeat.Vision;
+
+namespace SecondSeat.UI
+{
+    /// <summary>
+    /// Shows one picture from the game and asks for 4 clicks on your own lane's lines:
+    /// near left, near right, far left, far right. That teaches vision your camera view.
+    /// </summary>
+    public sealed class CalibrationWindow : Window
+    {
+        private static readonly string[] Steps =
+        {
+            "1 of 4: click the LEFT line of your lane, close to the truck (low in the picture).",
+            "2 of 4: click the RIGHT line of your lane, at the same height.",
+            "3 of 4: click the LEFT line of your lane, far ahead (where it's still clear).",
+            "4 of 4: click the RIGHT line of your lane, at that same far height.",
+        };
+
+        private readonly Frame _frame;
+        private readonly Image _image;
+        private readonly Canvas _overlay;
+        private readonly TextBlock _prompt;
+        private readonly Button _save;
+        private readonly List<Point> _points = new List<Point>();   // 0..1 of the picture
+
+        /// <summary>The result, if saved: 8 values (x, y for each of the 4 points), 0..1.</summary>
+        public float[] Quad { get; private set; }
+
+        public CalibrationWindow(Frame frame)
+        {
+            _frame = frame;
+            Title = "2nd|Seat: show vision your lane";
+            Width = 1100; Height = 760;
+            Background = Ui.Bg; FontFamily = Ui.Font;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+
+            _prompt = Ui.Body(Steps[0], Ui.Text);
+            _prompt.FontSize = 16;
+            var tip = Ui.Body("Tip: take this picture on a straight road, with the truck in the middle of its lane.");
+
+            var bmp = BitmapSource.Create(frame.Width, frame.Height, 96, 96, PixelFormats.Bgr32, null, frame.Bgra, frame.Stride);
+            bmp.Freeze();
+            _image = new Image { Source = bmp, Stretch = Stretch.Uniform, Cursor = Cursors.Cross };
+            _overlay = new Canvas { IsHitTestVisible = false };
+            var grid = new Grid { Margin = new Thickness(0, 12, 0, 12) };
+            grid.Children.Add(_image);
+            grid.Children.Add(_overlay);
+            _image.MouseLeftButtonDown += OnClick;
+            _image.SizeChanged += (_, __) => Redraw();
+
+            var retry = Ui.Secondary("Start over", () => { _points.Clear(); Redraw(); });
+            _save = Ui.Primary("Save", () => { Quad = ToQuad(); DialogResult = true; });
+            _save.IsEnabled = false;
+            var cancel = Ui.Secondary("Cancel", () => DialogResult = false);
+
+            var dock = new DockPanel { Margin = new Thickness(20) };
+            var top = Ui.Stack(_prompt, tip);
+            DockPanel.SetDock(top, Dock.Top);
+            var bottom = Ui.Row(_save, retry, cancel);
+            bottom.Margin = new Thickness(0);
+            DockPanel.SetDock(bottom, Dock.Bottom);
+            dock.Children.Add(top);
+            dock.Children.Add(bottom);
+            dock.Children.Add(grid);
+            Content = dock;
+        }
+
+        private void OnClick(object sender, MouseButtonEventArgs e)
+        {
+            if (_points.Count >= 4) return;
+            var r = ImageRect();
+            var p = e.GetPosition(_image);
+            double x = (p.X - r.X) / r.Width, y = (p.Y - r.Y) / r.Height;
+            if (x < 0 || y < 0 || x > 1 || y > 1) return;
+            _points.Add(new Point(x, y));
+            Redraw();
+        }
+
+        /// <summary>Where the picture actually sits inside the Image control (Uniform keeps its shape).</summary>
+        private Rect ImageRect()
+        {
+            double cw = _image.ActualWidth, ch = _image.ActualHeight;
+            double scale = Math.Min(cw / _frame.Width, ch / _frame.Height);
+            double w = _frame.Width * scale, h = _frame.Height * scale;
+            return new Rect((cw - w) / 2, (ch - h) / 2, w, h);
+        }
+
+        private void Redraw()
+        {
+            _overlay.Children.Clear();
+            var r = ImageRect();
+            var offset = _image.TranslatePoint(new Point(0, 0), _overlay);
+            Point Screen(Point p) => new Point(offset.X + r.X + p.X * r.Width, offset.Y + r.Y + p.Y * r.Height);
+
+            if (_points.Count == 4)
+            {
+                var poly = new Polygon
+                {
+                    Points = new PointCollection { Screen(_points[0]), Screen(_points[1]), Screen(_points[3]), Screen(_points[2]) },
+                    Stroke = Ui.Accent, StrokeThickness = 2, Fill = new SolidColorBrush(Color.FromArgb(50, 63, 193, 201)),
+                };
+                _overlay.Children.Add(poly);
+            }
+            for (int i = 0; i < _points.Count; i++)
+            {
+                var s = Screen(_points[i]);
+                var dot = new Ellipse { Width = 12, Height = 12, Fill = Ui.Accent, Stroke = Brushes.Black, StrokeThickness = 1 };
+                Canvas.SetLeft(dot, s.X - 6); Canvas.SetTop(dot, s.Y - 6);
+                _overlay.Children.Add(dot);
+                var label = new TextBlock { Text = (i + 1).ToString(), Foreground = Brushes.White, FontWeight = FontWeights.Bold };
+                Canvas.SetLeft(label, s.X + 8); Canvas.SetTop(label, s.Y - 10);
+                _overlay.Children.Add(label);
+            }
+
+            _prompt.Text = _points.Count < 4 ? Steps[_points.Count] : "Looks right? Press Save. (The shape should cover just your lane.)";
+            _save.IsEnabled = _points.Count == 4;
+        }
+
+        private float[] ToQuad()
+        {
+            var q = new float[8];
+            for (int i = 0; i < 4; i++) { q[i * 2] = (float)_points[i].X; q[i * 2 + 1] = (float)_points[i].Y; }
+            return q;
+        }
+    }
+}

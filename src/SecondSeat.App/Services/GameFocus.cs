@@ -20,7 +20,7 @@ namespace SecondSeat.Services
 
         private const int SW_RESTORE = 9;
 
-        private static IntPtr FindGameWindow()
+        public static IntPtr FindGameWindow()
         {
             foreach (var name in GameProcesses)
                 foreach (var p in Process.GetProcessesByName(name))
