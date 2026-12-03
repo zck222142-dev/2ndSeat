@@ -130,7 +130,6 @@ namespace SecondSeat.Brains
                 path = Shift(truck, path, map.CurveBias);
                 why.Add(map.CurveBias > 0 ? "leaning left for the curve" : "leaning right for the curve");
             }
-            _steer.MaxLookahead = Math.Max(_steer.MinLookahead + 1, vision.SeeDistance * 0.9);
             float? steer = _steer.Steer(truck, path);
             if (steer == null) return Reset("Lost the lane ahead");
 
