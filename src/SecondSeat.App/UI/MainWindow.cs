@@ -43,7 +43,7 @@ namespace SecondSeat.UI
         private LaneView _laneView;
         private VisionView _visionView;
         private TextBlock _visionStatus, _visionInfo, _fpsValue;
-        private Button _calibrateBtn;
+        private Button _calibrateBtn, _captureModeBtn;
         private Button _testBtn;
 
         // Key bind capture
@@ -144,7 +144,14 @@ namespace SecondSeat.UI
             fpsRow.Children.Add(new TextBlock { Text = "lower = lighter on slower PCs", Foreground = Ui.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) });
 
             _calibrateBtn = Ui.Secondary("Show vision your lane", Calibrate);
-            _calibrateBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            _captureModeBtn = Ui.Secondary("", () =>
+            {
+                _settings.CaptureWholeScreen = !_settings.CaptureWholeScreen;
+                _settings.Save();
+            });
+            var savePic = Ui.Secondary("Save picture", SaveVisionPicture);
+            var buttons = Ui.Row(_calibrateBtn, _captureModeBtn, savePic);
+            buttons.Margin = new Thickness(0, 10, 0, 0);
             _visionView = new VisionView { Margin = new Thickness(0, 12, 16, 0) };
             _visionInfo = new TextBlock { Foreground = Ui.Muted, FontSize = 13, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0), MaxWidth = 260 };
             var viewRow = new StackPanel { Orientation = Orientation.Horizontal };
@@ -155,7 +162,7 @@ namespace SecondSeat.UI
             return Ui.Card(Ui.Stack(
                 Heading("What vision sees"),
                 Ui.Body("Vision drives the lane. Show it your lane once (any camera view), then check the white line follows your lane's middle."),
-                _visionStatus, fpsRow, _calibrateBtn, viewRow));
+                _visionStatus, fpsRow, buttons, viewRow));
         }
 
         private void ChangeFps(int dir)
@@ -187,6 +194,26 @@ namespace SecondSeat.UI
             }
         }
 
+        /// <summary>Saves what vision captured as a picture file and shows it in Explorer (for checking / sending).</summary>
+        private void SaveVisionPicture()
+        {
+            var f = _engine.Vision.LastFrame;
+            if (f == null) { MessageBox.Show("Vision hasn't got a picture from the game yet.", "2nd|Seat"); return; }
+            try
+            {
+                var bmp = System.Windows.Media.Imaging.BitmapSource.Create(f.Width, f.Height, 96, 96, PixelFormats.Bgr32, null, f.Bgra, f.Stride);
+                var path = System.IO.Path.Combine(AppInfo.DataDir, $"vision-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+                using (var fs = System.IO.File.Create(path))
+                {
+                    var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                    enc.Save(fs);
+                }
+                System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\"");
+            }
+            catch (Exception ex) { MessageBox.Show("Couldn't save the picture: " + ex.Message, "2nd|Seat"); }
+        }
+
         private void RefreshVision()
         {
             var v = _engine.Vision;
@@ -196,6 +223,7 @@ namespace SecondSeat.UI
                 (v.FramesPerSecond > 0 ? $" · {v.FramesPerSecond:0} pictures/s · {v.ProcessMs:0} ms each" : "") +
                 (calibrated ? "" : "\nNot set up yet: press \"Show vision your lane\".");
             _calibrateBtn.Content = calibrated ? "Show vision your lane again" : "Show vision your lane";
+            _captureModeBtn.Content = _settings.CaptureWholeScreen ? "Capturing: whole screen" : "Capturing: game window";
 
             _visionView.Update(rep?.Lane);
             if (rep == null) { _visionInfo.Text = ""; return; }

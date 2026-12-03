@@ -119,11 +119,13 @@ namespace SecondSeat.Brains
                     _captureState = "Waiting for the game window...";
                     return;
                 }
-                if (!_capture.Running || _capture.Window != hwnd)
+                bool whole = _settings.CaptureWholeScreen;
+                if (!_capture.Running || _capture.Window != hwnd || _capture.WholeScreen != whole)
                 {
-                    _capture.Start(hwnd);
-                    _captureState = "Capturing";
+                    _capture.Start(hwnd, whole);
                 }
+                _captureState = (whole ? "Capturing the whole screen" : "Capturing the game window") +
+                                (string.IsNullOrEmpty(_capture.LastInfo) ? "" : " · " + _capture.LastInfo);
             }
             catch (Exception ex)
             {

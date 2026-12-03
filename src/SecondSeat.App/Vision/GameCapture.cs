@@ -40,18 +40,30 @@ namespace SecondSeat.Vision
 
         public bool Running => _session != null;
         public IntPtr Window => _hwnd;
+        public bool WholeScreen { get; private set; }
+
+        /// <summary>Size of the last picture and what it looked like, for the window and the log.</summary>
+        public string LastInfo { get; private set; } = "";
+        private bool _loggedFirst;
+
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
 
         public static bool Supported
         {
             get { try { return GraphicsCaptureSession.IsSupported(); } catch { return false; } }
         }
 
-        public void Start(IntPtr hwnd)
+        /// <summary>Capture the game window, or (wholeScreen) the whole screen the game is on.</summary>
+        public void Start(IntPtr hwnd, bool wholeScreen)
         {
             Stop();
             _hwnd = hwnd;
+            WholeScreen = wholeScreen;
+            _loggedFirst = false;
             _device = Direct3D.CreateDevice();
-            _item = CaptureItemFor(hwnd);
+            _item = wholeScreen ? CaptureItemForMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) : CaptureItemFor(hwnd);
+            Core.Log.Write($"Capture start: {(wholeScreen ? "whole screen" : "game window")}, size {_item.Size.Width}x{_item.Size.Height}");
             _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(_device, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, _item.Size);
             _pool.FrameArrived += OnFrameArrived;
             _item.Closed += (_, __) => Stop();
@@ -85,7 +97,28 @@ namespace SecondSeat.Vision
                 // Rows can be padded: work out the real row length from what was written.
                 int stride = h > 0 ? (int)(buffer.Length / (uint)h) : w * 4;
                 if (stride < w * 4) stride = w * 4;
-                FrameReady?.Invoke(new CaptureFrame { Bgra = buffer.ToArray(), Width = w, Height = h, Stride = stride, CapturedUtc = now });
+                var bytes = buffer.ToArray();
+
+                // The surface can be bigger than the picture in it: keep only the real picture.
+                int cw = Math.Min(w, frame.ContentSize.Width), ch = Math.Min(h, frame.ContentSize.Height);
+                if (cw > 0 && ch > 0 && (cw < w || ch < h))
+                {
+                    var cropped = new byte[cw * ch * 4];
+                    for (int y = 0; y < ch; y++) Buffer.BlockCopy(bytes, y * stride, cropped, y * cw * 4, cw * 4);
+                    bytes = cropped; w = cw; h = ch; stride = cw * 4;
+                }
+
+                // Brightness check (every 16th pixel), for the window and the log.
+                long sum = 0; int max = 0, n = 0;
+                for (int i = 0; i + 2 < bytes.Length; i += 64) { int v = (bytes[i] + bytes[i + 1] + bytes[i + 2]) / 3; sum += v; if (v > max) max = v; n++; }
+                LastInfo = $"{w}×{h}, brightness avg {(n > 0 ? sum / n : 0)} max {max}";
+                if (!_loggedFirst)
+                {
+                    _loggedFirst = true;
+                    Core.Log.Write($"Capture first picture: surface {bmp.PixelWidth}x{bmp.PixelHeight}, content {frame.ContentSize.Width}x{frame.ContentSize.Height}, " +
+                                   $"format {bmp.BitmapPixelFormat}, bytes {buffer.Length}, stride {stride}, {LastInfo}");
+                }
+                FrameReady?.Invoke(new CaptureFrame { Bgra = bytes, Width = w, Height = h, Stride = stride, CapturedUtc = now });
             }
             catch (Exception ex) { Core.Log.Write("Capture frame: " + ex.Message); }
             finally { Interlocked.Exchange(ref _busy, 0); }
@@ -111,6 +144,15 @@ namespace SecondSeat.Vision
         }
 
         private static readonly Guid GraphicsCaptureItemIid = new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
+
+        private static GraphicsCaptureItem CaptureItemForMonitor(IntPtr monitor)
+        {
+            var interop = GraphicsCaptureItem.As<IGraphicsCaptureItemInterop>();
+            var iid = GraphicsCaptureItemIid;
+            var ptr = interop.CreateForMonitor(monitor, ref iid);
+            try { return GraphicsCaptureItem.FromAbi(ptr); }
+            finally { Marshal.Release(ptr); }
+        }
 
         private static GraphicsCaptureItem CaptureItemFor(IntPtr hwnd)
         {

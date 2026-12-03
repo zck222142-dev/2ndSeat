@@ -94,6 +94,10 @@ namespace SecondSeat.Core
         /// <summary>Lane width, metres (ATS lanes are about 3.7 m).</summary>
         public double LaneWidth { get; set; } = 3.7;
 
+        /// <summary>Capture the whole screen the game is on instead of just its window
+        /// (for games / setups where window capture comes out dark). Keep other windows off the road.</summary>
+        public bool CaptureWholeScreen { get; set; }
+
         public static readonly int[] FpsChoices = { 10, 15, 20, 30, 45, 60 };
 
         /// <summary>Defaults picked to stay clear of the game's own keys. Change them in the app.</summary>
