@@ -162,7 +162,7 @@ namespace SecondSeat.UI
             var camRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
             camRow.Children.Add(new TextBlock { Text = "Driving camera", Foreground = Ui.Text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) });
             camRow.Children.Add(StepperRow(_cameraValue, () => ChangeCamera(-1), () => ChangeCamera(+1)));
-            camRow.Children.Add(new TextBlock { Text = "the game camera key you drive in (vision pauses in other cameras)", Foreground = Ui.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 220 });
+            camRow.Children.Add(new TextBlock { Text = "optional: your camera key on keyboard. Camera switches from a controller or wheel are noticed from the picture itself", Foreground = Ui.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 220 });
             var buttons = Ui.Row(_calibrateBtn, _captureModeBtn, savePic);
             buttons.Margin = new Thickness(0, 10, 0, 0);
             _visionView = new VisionView { Margin = new Thickness(0, 12, 16, 0) };

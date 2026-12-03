@@ -7,9 +7,8 @@ namespace SecondSeat.Services
     /// <summary>
     /// Keeps track of which ATS / ETS2 camera is active by watching the camera keys 1–8 while
     /// the game is in front (Windows GetAsyncKeyState: reads key state, takes nothing from the game).
-    /// The game doesn't report the camera through the SDK, and comparing pictures turned out to
-    /// be unreliable (lighting, hood reflections), so this is the dependable way.
-    /// Camera changes made from a controller or wheel button aren't seen.
+    /// Used alongside the picture-cut detection in VisionBrain, which catches camera switches from
+    /// controllers and wheels too; the keys just give a definite camera number when used.
     /// </summary>
     public sealed class CameraWatcher : IDisposable
     {

@@ -75,6 +75,73 @@ namespace SecondSeat.Brains
         private SceneLayout _lastScene;
         private double _viewMatch = 1;
 
+        // ---- camera switch detection ----
+        private const double CutBelow = 0.25;          // whole-picture similarity between pictures; driving stays far above
+        private float[] _lastThumb;
+        private int _lastCamKey;
+        private bool _verifying = true;                // start out unproven (could be in any camera)
+        private DateTime _verifySince = DateTime.UtcNow;
+        private int _healthy;
+        private double _goodCentre = double.NaN, _goodWidth = double.NaN, _lastCentre = double.NaN;
+
+        private void OnPictureCut()
+        {
+            if (!_verifying) { _verifying = true; _verifySince = DateTime.UtcNow; _healthy = 0; }
+        }
+
+        /// <summary>
+        /// After a camera switch (or at start): only trust vision again once it clearly sees a lane
+        /// for about a second, steady, the usual width, and agreeing with the map. If the lane right
+        /// after the switch is exactly where it was before, it was the same camera (an overpass
+        /// flash, say) and it carries straight on. Returns a message while not trusted, else null.
+        /// </summary>
+        private string CheckView(LaneResult lane)
+        {
+            bool both = lane.LeftReal && lane.RightReal && lane.Center.Valid;
+            double centre = lane.Center.Valid ? lane.Center.X(0) : double.NaN;
+            double width = lane.Left.Valid && lane.Right.Valid ? lane.Right.X(0) - lane.Left.X(0) : double.NaN;
+            bool mapOk = !(lane.Status ?? "").Contains("doesn't match the map");
+
+            if (_verifying)
+            {
+                // Same lane as just before the switch: same camera.
+                if (both && !double.IsNaN(_goodCentre) && Math.Abs(centre - _goodCentre) < LaneDetector.LanePx * 0.2 &&
+                    Math.Abs(width - _goodWidth) < LaneDetector.LanePx * 0.15 && (DateTime.UtcNow - _verifySince).TotalSeconds < 0.5)
+                    _verifying = false;
+                else
+                {
+                    bool steady = !double.IsNaN(_lastCentre) && !double.IsNaN(centre) && Math.Abs(centre - _lastCentre) < 3;
+                    bool usualWidth = !double.IsNaN(width) && Math.Abs(width - LaneDetector.LanePx) < LaneDetector.LanePx * 0.25;
+                    _healthy = both && lane.Confidence >= 0.75 && steady && usualWidth && mapOk ? _healthy + 1 : 0;
+                    if (_healthy >= Math.Max(5, _settings.VisionFps)) _verifying = false;   // about a second
+                }
+            }
+            _lastCentre = centre;
+
+            if (!_verifying)
+            {
+                if (both && lane.Confidence >= 0.6) { _goodCentre = centre; _goodWidth = width; }
+                return null;
+            }
+            return (DateTime.UtcNow - _verifySince).TotalSeconds < 3
+                ? "Checking the camera view..."
+                : "This doesn't look like your driving camera (or there are no clear lanes): switch back to the camera you set vision up with";
+        }
+
+        /// <summary>32×18 grey thumbnail of the whole picture.</summary>
+        private static float[] Thumbnail(CaptureFrame f)
+        {
+            const int TW = 32, TH = 18;
+            var t = new float[TW * TH];
+            for (int y = 0; y < TH; y++)
+                for (int x = 0; x < TW; x++)
+                {
+                    int i = (int)((y + 0.5) * f.Height / TH) * f.Stride + (int)((x + 0.5) * f.Width / TW) * 4;
+                    if (i + 2 < f.Bgra.Length) t[y * TW + x] = (f.Bgra[i] * 29 + f.Bgra[i + 1] * 150 + f.Bgra[i + 2] * 77) >> 8;
+                }
+            return t;
+        }
+
         /// <summary>Which game camera is active (from its keys).</summary>
         public CameraWatcher Camera { get; } = new CameraWatcher();
         private int _goodFrames;
@@ -182,8 +249,15 @@ namespace SecondSeat.Brains
                 return;
             }
 
-            // Still the camera you set up? Tracked from the game's camera keys (1–8).
+            // Camera switches (keyboard, controller, wheel - any way) show up as an instant change
+            // of the whole picture. After one, vision has to prove it's looking at your lane again.
+            var thumb = Thumbnail(f);
+            if (_lastThumb != null && ViewCheck.Match(thumb, _lastThumb) < CutBelow) OnPictureCut();
+            _lastThumb = thumb;
+
+            // Keyboard camera keys give a definite answer when used.
             int cam = Camera.Current;
+            if (cam != _lastCamKey) { _lastCamKey = cam; if (cam > 0) OnPictureCut(); }
             if (_settings.DrivingCamera > 0 && cam > 0 && cam != _settings.DrivingCamera)
             {
                 _latest = new VisionReport
@@ -200,6 +274,7 @@ namespace SecondSeat.Brains
 
             _detector.MapShape = MapShapeFor(truck, _map());
             var lane = _detector.Process(f);
+            string viewNote = CheckView(lane);
 
             // No reference yet (set up before this version): take one after a few seconds of
             // clearly seeing the lane, assuming that's the calibrated view.
@@ -242,13 +317,14 @@ namespace SecondSeat.Brains
                 see = far;
             }
 
+            bool verified = viewNote == null;
             _latest = new VisionReport
             {
                 CapturedUtc = f.CapturedUtc,
-                Confidence = (float)lane.Confidence,
-                Status = lane.Status,
+                Confidence = verified ? (float)lane.Confidence : 0f,
+                Status = verified ? lane.Status : viewNote,
                 LaneOffset = offset,
-                LanePath = path.Count > 1 ? path : null,
+                LanePath = verified && path.Count > 1 ? path : null,
                 SeeDistance = see,
                 Lane = lane,
                 Scene = _lastScene,
