@@ -64,7 +64,7 @@ namespace SecondSeat.Vision
         public SceneLayout Analyze(CaptureFrame f, LaneResult fast, LaneDetector detector, double nearM, double farM, DateTime now)
         {
             var scene = new SceneLayout { TakenUtc = now };
-            var h = detector.Homography;
+            var h = detector.CurrentHomography;
             if (f == null || h == null || fast?.Marks == null) { scene.Summary = "Nothing to look at yet"; return scene; }
             double expW = detector.LaneWidthPx;
 

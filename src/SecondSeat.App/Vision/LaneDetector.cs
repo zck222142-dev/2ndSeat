@@ -79,7 +79,7 @@ namespace SecondSeat.Vision
         public bool Calibrated => _quad != null;
 
         /// <summary>Top-down → picture map as currently built (null until the first picture).</summary>
-        internal double[] Homography => _h;
+        internal double[] CurrentHomography => _h;
 
         /// <summary>Lane width in the top-down picture, as learned while driving.</summary>
         public double LaneWidthPx => _widthPx;
