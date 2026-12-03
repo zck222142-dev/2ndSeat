@@ -113,7 +113,7 @@ namespace SecondSeat.Core
                         conf = Math.Round(v.Confidence, 3), status = v.Status, offset = v.LaneOffset, see = v.SeeDistance,
                         viewMatch = Math.Round(v.ViewMatch, 3), pitch = Math.Round(v.PitchOffset, 1),
                         left = Fit(lane?.Left), right = Fit(lane?.Right), center = Fit(lane?.Center),
-                        leftReal = lane?.LeftReal, rightReal = lane?.RightReal, widthPx = lane?.WidthPx,
+                        leftReal = lane?.LeftReal, rightReal = lane?.RightReal, widthPx = lane?.WidthPx, cones = lane?.ConePixels,
                         candidates = lane?.Candidates.Select(c => new { fit = Fit(c.Fit), hits = c.Hits, dbl = c.Double }).ToList(),
                     },
                     ["scene"] = scene == null ? null : new

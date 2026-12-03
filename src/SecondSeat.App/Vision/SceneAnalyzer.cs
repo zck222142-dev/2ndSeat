@@ -83,7 +83,7 @@ namespace SecondSeat.Vision
                     }
                 _mapFor = h; _mapW = f.Width; _mapH = f.Height; _mapStride = f.Stride;
             }
-            var grey = new byte[W * H]; var yel = new byte[W * H];
+            var grey = new byte[W * H]; var yel = new byte[W * H]; var obj = new byte[W * H];
             var px = f.Bgra;
             for (int i = 0; i < W * H; i++)
             {
@@ -91,10 +91,12 @@ namespace SecondSeat.Vision
                 if (sIdx < 0 || sIdx + 2 >= px.Length) continue;
                 int b = px[sIdx], g = px[sIdx + 1], r = px[sIdx + 2];
                 grey[i] = (byte)((b * 29 + g * 150 + r * 77) >> 8);
-                yel[i] = (byte)Math.Clamp((r + g) / 2 - b, 0, 255);
+                yel[i] = LaneDetector.Yellowness(r, g, b);
+                obj[i] = LaneDetector.NotPaintColour(r, g, b);
             }
             var marks = new byte[W * H];
             LaneDetector.ComputeMarks(grey, yel, W, H, marks);
+            LaneDetector.ClearAroundObjects(obj, W, H, marks);
             scene.WideGrey = grey; scene.WideMarks = marks;
 
             // 1. Every line in the picture.

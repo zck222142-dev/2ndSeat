@@ -82,12 +82,14 @@ namespace SecondSeat.Brains
         private bool _verifying = true;                // start out unproven (could be in any camera)
         private DateTime _verifySince = DateTime.UtcNow;
         private int _healthy, _linesSeen;
-        private bool _afterCut;                         // false = just started, true = the picture jumped
+        private bool _afterCut;                         // false = just started / back from a menu, true = the picture jumped
+        private bool _wasPaused;
+        private DateTime _resumedUtc = DateTime.MinValue;
         private double _goodCentre = double.NaN, _goodWidth = double.NaN, _lastCentre = double.NaN;
 
         private void OnPictureCut()
         {
-            if (!_verifying) { _verifying = true; _verifySince = DateTime.UtcNow; _healthy = 0; _linesSeen = 0; _afterCut = true; }
+            if (!_verifying) { _verifying = true; _verifySince = DateTime.UtcNow; _healthy = 0; _linesSeen = 0; _afterCut = (DateTime.UtcNow - _resumedUtc).TotalSeconds > 2; }
         }
 
         /// <summary>
@@ -129,10 +131,10 @@ namespace SecondSeat.Brains
             if (lane.LeftReal || lane.RightReal) _linesSeen++; else _linesSeen = Math.Max(0, _linesSeen - 1);
             bool someLines = _linesSeen >= 3;
             if (!_afterCut)
-                return someLines ? "Getting a steady look at your lane..." : "No clear lane lines in view yet: vision will take over on a marked road";
+                return someLines ? "Waiting for a clear, steady lane before trusting vision..." : "No clear lane lines in view yet: vision will take over on a marked road";
             if ((DateTime.UtcNow - _verifySince).TotalSeconds < 3) return "Camera changed? Checking the view...";
             return someLines
-                ? "This doesn't look like your driving camera: switch back to the camera you set vision up with"
+                ? "Lane unclear since the picture changed: if you switched cameras, switch back to your driving camera"
                 : "Camera changed and no clear lane lines in view: if you switched cameras, switch back to your driving camera";
         }
 
@@ -253,12 +255,14 @@ namespace SecondSeat.Brains
             if (truck != null && truck.Paused)
             {
                 _latest = new VisionReport { CapturedUtc = f.CapturedUtc, Confidence = 0, Status = "Game paused or in a menu" };
+                _wasPaused = true;
                 try { FrameProcessed?.Invoke(f, _latest); } catch { }
                 return;
             }
 
             // Camera switches (keyboard, controller, wheel - any way) show up as an instant change
             // of the whole picture. After one, vision has to prove it's looking at your lane again.
+            if (_wasPaused) { _wasPaused = false; _resumedUtc = DateTime.UtcNow; }
             var thumb = Thumbnail(f);
             if (_lastThumb != null && ViewCheck.Match(thumb, _lastThumb) < CutBelow) OnPictureCut();
             _lastThumb = thumb;

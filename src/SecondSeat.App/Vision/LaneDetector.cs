@@ -33,6 +33,8 @@ namespace SecondSeat.Vision
         public double WidthPx;             // lane width seen at the bottom row
         public List<Candidate> Candidates = new List<Candidate>();
         public bool LeftReal, RightReal;   // false = filled in from the other line and the lane width
+        public int ConePixels;             // orange (cone / barrel) pixels inside our lane, near half
+        public bool ConesInLane;
     }
 
     /// <summary>
@@ -183,6 +185,7 @@ namespace SecondSeat.Vision
             // Grey and "yellowness" top-down pictures.
             var g = res.TopDown;
             var yel = new byte[W * H];
+            var obj = new byte[W * H];   // 1 = cone orange, 2 = red (fire truck, tail lights): never paint
             var px = f.Bgra;
             long sum = 0; int valid = 0, laneValid = 0, laneTotal = 0;
             for (int i = 0; i < W * H; i++)
@@ -195,8 +198,8 @@ namespace SecondSeat.Vision
                 int b = px[s], gr = px[s + 1], r = px[s + 2];
                 int grey = (b * 29 + gr * 150 + r * 77) >> 8;
                 g[i] = (byte)grey;
-                int y = (r + gr) / 2 - b;                      // yellow: red+green high, blue low
-                yel[i] = (byte)Math.Clamp(y, 0, 255);
+                yel[i] = Yellowness(r, gr, b);
+                obj[i] = NotPaintColour(r, gr, b);
                 sum += grey; valid++;
                 if (inLane) laneValid++;
             }
@@ -206,6 +209,7 @@ namespace SecondSeat.Vision
 
             // 2. Paint: stripes in brightness (relative) or in yellowness, dots removed.
             if (!ComputeMarks(g, yel, W, H, res.Marks)) { res.Status = "No lane paint visible"; Decay(res); return res; }
+            ClearAroundObjects(obj, W, H, res.Marks);
 
             // 3. Candidate lines (also always try where our lane's lines should be).
             var seeds = new List<int> { LaneLeftX, LaneRightX };
@@ -218,7 +222,78 @@ namespace SecondSeat.Vision
 
             // 4. Pick our lane.
             Choose(res, mean);
+            CheckCones(res, obj);
             return res;
+        }
+
+        /// <summary>
+        /// How yellow a pixel is, for yellow paint only. Yellow paint has red ≈ green (well under
+        /// 30 apart); traffic cones, barrels and red vehicles have far more red than green, and grass
+        /// more green than red, so those fade out instead of counting as paint.
+        /// </summary>
+        internal static byte Yellowness(int r, int g, int b)
+        {
+            int y = (r + g) / 2 - b;
+            if (y <= 0) return 0;
+            int rg = r - g;
+            double k = rg > 30 ? Math.Clamp((55 - rg) / 25.0, 0, 1) : rg < -20 ? Math.Clamp((rg + 45) / 25.0, 0, 1) : 1;
+            return (byte)Math.Clamp(y * k, 0, 255);
+        }
+
+        /// <summary>1 = cone / barrel orange, 2 = strong red (emergency vehicles, tail lights), else 0.</summary>
+        internal static byte NotPaintColour(int r, int g, int b)
+        {
+            int rg = r - g;
+            if (r > 120 && rg > 55 && rg < 145 && g > 50 && r - b > 90) return 1;
+            if (r > 100 && rg >= 145 && r - b > 100) return 2;
+            return 0;
+        }
+
+        /// <summary>
+        /// Cones and red vehicles carry white reflective bands that look just like short paint
+        /// stripes: wipe out any paint marks on or right next to them.
+        /// </summary>
+        internal static void ClearAroundObjects(byte[] obj, int w, int h, byte[] marks)
+        {
+            for (int v = 0; v < h; v++)
+                for (int u = 0; u < w; u++)
+                {
+                    if (obj[v * w + u] == 0) continue;
+                    for (int dv = -4; dv <= 4; dv++)
+                    {
+                        int vv = v + dv; if (vv < 0 || vv >= h) continue;
+                        for (int du = -3; du <= 3; du++)
+                        {
+                            int uu = u + du; if (uu < 0 || uu >= w) continue;
+                            marks[vv * w + uu] = 0;
+                        }
+                    }
+                }
+        }
+
+        /// <summary>
+        /// Cones inside our lane (not on its lines) in the near half: lane closed ahead. Vision
+        /// stops claiming it's fine, so the arbiter hands the wheel back.
+        /// </summary>
+        private void CheckCones(LaneResult res, byte[] obj)
+        {
+            if (!res.Left.Valid || !res.Right.Valid) return;
+            int n = 0;
+            for (int y = 0; y < H / 2; y++)
+            {
+                int v = H - 1 - y;
+                double l = res.Left.X(y), r = res.Right.X(y), m = (r - l) * 0.2;
+                int u0 = (int)Math.Ceiling(l + m), u1 = (int)Math.Floor(r - m);
+                for (int u = Math.Max(0, u0); u <= Math.Min(W - 1, u1); u++)
+                    if (obj[v * W + u] == 1) n++;
+            }
+            res.ConePixels = n;
+            if (n >= 30)
+            {
+                res.ConesInLane = true;
+                res.Confidence = Math.Min(res.Confidence, 0.4);
+                res.Status += " · cones in your lane: take over";
+            }
         }
 
         /// <summary>
