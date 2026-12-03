@@ -56,7 +56,8 @@ namespace SecondSeat.UI
         public MainWindow()
         {
             Title = "2nd|Seat";
-            Width = 620; Height = 900; MinWidth = 520; MinHeight = 500;
+            var work = SystemParameters.WorkArea;
+            Width = Math.Min(620, work.Width); Height = Math.Min(900, work.Height - 20); MinWidth = 420; MinHeight = 400;
             Background = Ui.Bg; FontFamily = Ui.Font;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
 

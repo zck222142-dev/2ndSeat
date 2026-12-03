@@ -80,9 +80,12 @@ namespace SecondSeat.Vision
 
                 using var bmp = SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface, BitmapAlphaMode.Ignore).AsTask().GetAwaiter().GetResult();
                 int w = bmp.PixelWidth, h = bmp.PixelHeight;
-                var buffer = new Windows.Storage.Streams.Buffer((uint)(w * h * 4));
+                var buffer = new Windows.Storage.Streams.Buffer((uint)(w * h * 4 + h * 64));
                 bmp.CopyToBuffer(buffer);
-                FrameReady?.Invoke(new CaptureFrame { Bgra = buffer.ToArray(), Width = w, Height = h, Stride = w * 4, CapturedUtc = now });
+                // Rows can be padded: work out the real row length from what was written.
+                int stride = h > 0 ? (int)(buffer.Length / (uint)h) : w * 4;
+                if (stride < w * 4) stride = w * 4;
+                FrameReady?.Invoke(new CaptureFrame { Bgra = buffer.ToArray(), Width = w, Height = h, Stride = stride, CapturedUtc = now });
             }
             catch (Exception ex) { Core.Log.Write("Capture frame: " + ex.Message); }
             finally { Interlocked.Exchange(ref _busy, 0); }

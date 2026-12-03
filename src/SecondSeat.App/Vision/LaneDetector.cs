@@ -41,7 +41,7 @@ namespace SecondSeat.Vision
         private const int RidgeGap = 4;                // pixels to each side when testing for a stripe
 
         private float[] _quad;                         // calibration, 8 values 0..1
-        private int _mapW, _mapH;
+        private int _mapW, _mapH, _stride;
         private int[] _srcIndex;                       // top-down pixel -> source pixel offset (or -1)
         private LineFit _prevL, _prevR;
         private double _widthPx = LanePx;
@@ -77,7 +77,7 @@ namespace SecondSeat.Vision
                     double d = h[6] * u + h[7] * v + 1;
                     int x = (int)Math.Round((h[0] * u + h[1] * v + h[2]) / d);
                     int y = (int)Math.Round((h[3] * u + h[4] * v + h[5]) / d);
-                    map[v * W + u] = d > 0 && x >= 0 && y >= 0 && x < fw && y < fh ? y * fw * 4 + x * 4 : -1;
+                    map[v * W + u] = d > 0 && x >= 0 && y >= 0 && x < fw && y < fh ? y * _stride + x * 4 : -1;
                 }
             _srcIndex = map; _mapW = fw; _mapH = fh;
         }
@@ -120,8 +120,9 @@ namespace SecondSeat.Vision
         {
             var res = new LaneResult { TopDown = new byte[W * H], Marks = new byte[W * H] };
             if (_quad == null) { res.Status = "Not calibrated"; return res; }
-            if (_srcIndex == null || _mapW != f.Width || _mapH != f.Height)
+            if (_srcIndex == null || _mapW != f.Width || _mapH != f.Height || _stride != f.Stride)
             {
+                _stride = f.Stride;
                 try { BuildMap(f.Width, f.Height); }
                 catch (Exception ex) { res.Status = "Calibration problem: " + ex.Message; return res; }
             }

@@ -38,9 +38,12 @@ namespace SecondSeat.UI
         {
             _frame = frame;
             Title = "2nd|Seat: show vision your lane";
-            Width = 1100; Height = 760;
+            // Fill the screen (small screens with scaling, like handhelds, have little room).
+            var work = SystemParameters.WorkArea;
+            Left = work.Left; Top = work.Top; Width = work.Width; Height = work.Height;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            WindowState = WindowState.Maximized;
             Background = Ui.Bg; FontFamily = Ui.Font;
-            WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
             _prompt = Ui.Body(Steps[0], Ui.Text);
             _prompt.FontSize = 16;
@@ -50,9 +53,12 @@ namespace SecondSeat.UI
             bmp.Freeze();
             _image = new Image { Source = bmp, Stretch = Stretch.Uniform, Cursor = Cursors.Cross };
             _overlay = new Canvas { IsHitTestVisible = false };
-            var grid = new Grid { Margin = new Thickness(0, 12, 0, 12) };
-            grid.Children.Add(_image);
-            grid.Children.Add(_overlay);
+            // The picture is scaled down to fit the window (Uniform), whatever the game's resolution.
+            var holder = new Grid();
+            holder.Children.Add(_image);
+            holder.Children.Add(_overlay);
+            var grid = new Grid { Margin = new Thickness(0, 8, 0, 8), ClipToBounds = true };
+            grid.Children.Add(holder);
             _image.MouseLeftButtonDown += OnClick;
             _image.SizeChanged += (_, __) => Redraw();
 
@@ -61,7 +67,7 @@ namespace SecondSeat.UI
             _save.IsEnabled = false;
             var cancel = Ui.Secondary("Cancel", () => DialogResult = false);
 
-            var dock = new DockPanel { Margin = new Thickness(20) };
+            var dock = new DockPanel { Margin = new Thickness(16) };
             var top = Ui.Stack(_prompt, tip);
             DockPanel.SetDock(top, Dock.Top);
             var bottom = Ui.Row(_save, retry, cancel);
