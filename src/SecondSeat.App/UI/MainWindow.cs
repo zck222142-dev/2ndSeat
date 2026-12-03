@@ -227,12 +227,13 @@ namespace SecondSeat.UI
             _calibrateBtn.Content = calibrated ? "Show vision your lane again" : "Show vision your lane";
             _captureModeBtn.Content = _settings.CaptureWholeScreen ? "Capturing: whole screen" : "Capturing: game window";
 
-            _visionView.Update(rep?.Lane);
+            _visionView.Update(rep?.Lane, rep?.Scene);
             if (rep == null) { _visionInfo.Text = ""; return; }
             var conf = rep.Confidence;
             _visionInfo.Text =
                 $"Sure      {conf:P0}{(conf >= 0.55 ? "" : "  (too low to drive)")}\n" +
                 $"Seeing    {rep.Status}\n" +
+                (rep.Scene != null ? $"Road      {rep.Scene.Summary}\n" : "") +
                 (rep.LaneOffset is float off ? $"Position  {Math.Abs(off):0.0} m {(off > 0.05 ? "left" : off < -0.05 ? "right" : "")} of centre\n" : "") +
                 $"\nTeal / orange = white / yellow paint\nGrey = possible lines\nYellow = your lane (dashed = guessed)\nWhite = lane middle\nRed = your truck";
         }

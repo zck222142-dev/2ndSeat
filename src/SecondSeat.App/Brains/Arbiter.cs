@@ -117,6 +117,13 @@ namespace SecondSeat.Brains
             float? steer = _steer.Steer(truck, path);
             if (steer == null) return Reset("Lost the lane ahead");
 
+            var scene = vision.Scene;
+            if (scene != null && (DateTime.UtcNow - scene.TakenUtc).TotalSeconds < 2)
+            {
+                if (scene.ExitSide != null) why.Add($"exit / split {scene.ExitSide}" + (scene.ExitIn is double ex ? $" in {ex:0} m" : ""));
+                if (scene.MergeSide != null) why.Add($"merge on the {scene.MergeSide}");
+            }
+
             if (Mode == DriveMode.LaneAssist)
             {
                 if (mapKnowsRoad && map.Notes != null) why.AddRange(map.Notes);

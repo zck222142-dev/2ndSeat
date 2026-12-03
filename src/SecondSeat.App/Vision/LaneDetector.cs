@@ -78,6 +78,17 @@ namespace SecondSeat.Vision
 
         public bool Calibrated => _quad != null;
 
+        /// <summary>Lane width in the top-down picture, as learned while driving.</summary>
+        public double LaneWidthPx => _widthPx;
+
+        /// <summary>The second look found our lane somewhere else: start tracking from there.</summary>
+        public void ForceLane(LineFit left, LineFit right)
+        {
+            if (!left.Valid || !right.Valid) return;
+            _prevL = left; _prevR = right;
+            _lastSeenUtc = _now; _lastBothUtc = _now;
+        }
+
         /// <summary>Points in 0..1 of the picture: near-left, near-right, far-left, far-right (x, y each).</summary>
         public void SetCalibration(float[] quad)
         {
@@ -319,7 +330,7 @@ namespace SecondSeat.Vision
 
         /// <summary>Follow one line upward. Each window looks where the line so far is heading
         /// (so curves and slanted lines are followed), locking onto the strongest stripe near there.</summary>
-        private static Candidate Follow(byte[] marks, int startX)
+        internal static Candidate Follow(byte[] marks, int startX)
         {
             var xs = new List<double>(); var ys = new List<double>();
             var centres = new List<(double Y, double X)>();

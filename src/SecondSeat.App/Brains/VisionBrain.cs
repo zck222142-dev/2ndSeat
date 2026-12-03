@@ -42,6 +42,9 @@ namespace SecondSeat.Brains
 
         /// <summary>The detector's raw result (top-down picture, lines), for the window.</summary>
         public LaneResult Lane { get; init; }
+
+        /// <summary>Road layout from the latest second look (every few pictures).</summary>
+        public SceneLayout Scene { get; init; }
     }
 
     public interface IVisionBrain : IDisposable
@@ -64,6 +67,12 @@ namespace SecondSeat.Brains
         private readonly Func<Horizon> _map;
         private readonly GameCapture _capture = new GameCapture();
         private readonly LaneDetector _detector = new LaneDetector();
+        private readonly SceneAnalyzer _scene = new SceneAnalyzer();
+        private SceneLayout _lastScene;
+        private int _frameCount;
+
+        /// <summary>Pictures between second looks.</summary>
+        public const int SecondLookEvery = 6;
         private readonly System.Threading.Timer _watch;
         private float[] _appliedQuad;
 
@@ -145,6 +154,18 @@ namespace SecondSeat.Brains
             var truck = _truck();
             _detector.MapShape = MapShapeFor(truck, _map());
             var lane = _detector.Process(f);
+
+            // Second look: every few pictures, read the whole road layout without assuming where
+            // our lane is, compare with the map, and correct the fast tracker if it's wandered off.
+            if (++_frameCount % SecondLookEvery == 0)
+            {
+                var scene = _scene.Analyze(lane, _detector, _settings.VisionNear, _settings.VisionFar, f.CapturedUtc);
+                var map = _map();
+                if (map?.Readout?.OnRoad == true && map.Readout.LookFromGame && scene.SawLeftEdge &&
+                    scene.VisibleLanesOurWay > 0 && map.Readout.LaneCount > 0 && scene.VisibleLanesOurWay > map.Readout.LaneCount)
+                    scene.Summary += $" · map says {map.Readout.LaneCount} lane(s) here";
+                _lastScene = scene;
+            }
             var path = new List<PathPoint>();
             float? offset = null;
             double see = 0;
@@ -176,6 +197,7 @@ namespace SecondSeat.Brains
                 LanePath = path.Count > 1 ? path : null,
                 SeeDistance = see,
                 Lane = lane,
+                Scene = _lastScene,
             };
             _processMs = _processMs * 0.8 + sw.Elapsed.TotalMilliseconds * 0.2;
         }
