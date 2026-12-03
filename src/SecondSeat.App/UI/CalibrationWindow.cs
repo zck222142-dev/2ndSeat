@@ -16,12 +16,13 @@ namespace SecondSeat.UI
     /// </summary>
     public sealed class CalibrationWindow : Window
     {
+        // Any click order works: the points are sorted into near/far and left/right afterwards.
         private static readonly string[] Steps =
         {
-            "1 of 4: click the LEFT line of your lane, close to the truck (low in the picture).",
-            "2 of 4: click the RIGHT line of your lane, at the same height.",
-            "3 of 4: click the LEFT line of your lane, far ahead (where it's still clear).",
-            "4 of 4: click the RIGHT line of your lane, at that same far height.",
+            "Click the 4 corners of your lane on the ROAD AHEAD of the truck (not beside it), in any order. 0 of 4.",
+            "Click the 4 corners of your lane on the ROAD AHEAD of the truck (not beside it), in any order. 1 of 4.",
+            "Click the 4 corners of your lane on the ROAD AHEAD of the truck (not beside it), in any order. 2 of 4.",
+            "Click the 4 corners of your lane on the ROAD AHEAD of the truck (not beside it), in any order. 3 of 4.",
         };
 
         private readonly CaptureFrame _frame;
@@ -47,7 +48,8 @@ namespace SecondSeat.UI
 
             _prompt = Ui.Body(Steps[0], Ui.Text);
             _prompt.FontSize = 16;
-            var tip = Ui.Body("Tip: take this picture on a straight road, with the truck in the middle of its lane.");
+            var tip = Ui.Body("Two corners on the lane's lines just in front of the truck's nose, two further ahead where the lines are still clear. " +
+                              "Take this picture on a straight road, with the truck in the middle of its lane.");
 
             var bmp = BitmapSource.Create(frame.Width, frame.Height, 96, 96, PixelFormats.Bgr32, null, frame.Bgra, frame.Stride);
             bmp.Freeze();
@@ -108,9 +110,10 @@ namespace SecondSeat.UI
 
             if (_points.Count == 4)
             {
+                var o = Sorted();   // near-left, near-right, far-left, far-right
                 var poly = new Polygon
                 {
-                    Points = new PointCollection { Screen(_points[0]), Screen(_points[1]), Screen(_points[3]), Screen(_points[2]) },
+                    Points = new PointCollection { Screen(o[0]), Screen(o[1]), Screen(o[3]), Screen(o[2]) },
                     Stroke = Ui.Accent, StrokeThickness = 2, Fill = new SolidColorBrush(Color.FromArgb(50, 63, 193, 201)),
                 };
                 _overlay.Children.Add(poly);
@@ -130,10 +133,24 @@ namespace SecondSeat.UI
             _save.IsEnabled = _points.Count == 4;
         }
 
+        /// <summary>The 4 clicks as near-left, near-right, far-left, far-right, whatever order they came in.
+        /// Near = lower in the picture.</summary>
+        private Point[] Sorted()
+        {
+            var byHeight = new List<Point>(_points);
+            byHeight.Sort((a, b) => b.Y.CompareTo(a.Y));          // lowest on screen (nearest) first
+            var near = new[] { byHeight[0], byHeight[1] };
+            var far = new[] { byHeight[2], byHeight[3] };
+            Array.Sort(near, (a, b) => a.X.CompareTo(b.X));
+            Array.Sort(far, (a, b) => a.X.CompareTo(b.X));
+            return new[] { near[0], near[1], far[0], far[1] };
+        }
+
         private float[] ToQuad()
         {
+            var o = Sorted();
             var q = new float[8];
-            for (int i = 0; i < 4; i++) { q[i * 2] = (float)_points[i].X; q[i * 2 + 1] = (float)_points[i].Y; }
+            for (int i = 0; i < 4; i++) { q[i * 2] = (float)o[i].X; q[i * 2 + 1] = (float)o[i].Y; }
             return q;
         }
     }
