@@ -24,7 +24,7 @@ namespace SecondSeat.UI
             "4 of 4: click the RIGHT line of your lane, at that same far height.",
         };
 
-        private readonly Frame _frame;
+        private readonly CaptureFrame _frame;
         private readonly Image _image;
         private readonly Canvas _overlay;
         private readonly TextBlock _prompt;
@@ -34,7 +34,7 @@ namespace SecondSeat.UI
         /// <summary>The result, if saved: 8 values (x, y for each of the 4 points), 0..1.</summary>
         public float[] Quad { get; private set; }
 
-        public CalibrationWindow(Frame frame)
+        public CalibrationWindow(CaptureFrame frame)
         {
             _frame = frame;
             Title = "2nd|Seat: show vision your lane";

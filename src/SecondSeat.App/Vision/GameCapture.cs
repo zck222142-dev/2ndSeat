@@ -11,7 +11,7 @@ using WinRT;
 namespace SecondSeat.Vision
 {
     /// <summary>One captured picture of the game: BGRA bytes, top row first.</summary>
-    public sealed class Frame
+    public sealed class CaptureFrame
     {
         public byte[] Bgra;
         public int Width, Height, Stride;
@@ -25,7 +25,7 @@ namespace SecondSeat.Vision
     /// </summary>
     public sealed class GameCapture : IDisposable
     {
-        public event Action<Frame> FrameReady;
+        public event Action<CaptureFrame> FrameReady;
 
         /// <summary>Pictures per second to process. Changed live from the settings.</summary>
         public volatile int Fps = 30;
@@ -82,7 +82,7 @@ namespace SecondSeat.Vision
                 int w = bmp.PixelWidth, h = bmp.PixelHeight;
                 var buffer = new Windows.Storage.Streams.Buffer((uint)(w * h * 4));
                 bmp.CopyToBuffer(buffer);
-                FrameReady?.Invoke(new Frame { Bgra = buffer.ToArray(), Width = w, Height = h, Stride = w * 4, CapturedUtc = now });
+                FrameReady?.Invoke(new CaptureFrame { Bgra = buffer.ToArray(), Width = w, Height = h, Stride = w * 4, CapturedUtc = now });
             }
             catch (Exception ex) { Core.Log.Write("Capture frame: " + ex.Message); }
             finally { Interlocked.Exchange(ref _busy, 0); }

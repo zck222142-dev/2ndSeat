@@ -87,7 +87,7 @@ namespace SecondSeat.Brains
         }
 
         /// <summary>Last raw picture, kept for calibration.</summary>
-        public Frame LastFrame { get; private set; }
+        public CaptureFrame LastFrame { get; private set; }
 
         public VisionBrain(Settings settings, Func<TruckState> truck)
         {
@@ -132,7 +132,7 @@ namespace SecondSeat.Brains
             }
         }
 
-        private void OnFrame(Frame f)
+        private void OnFrame(CaptureFrame f)
         {
             var sw = Stopwatch.StartNew();
             LastFrame = f;

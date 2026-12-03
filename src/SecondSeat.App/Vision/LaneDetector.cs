@@ -116,7 +116,7 @@ namespace SecondSeat.Vision
 
         // ------------------------------------------------------------------ main
 
-        public LaneResult Process(Frame f)
+        public LaneResult Process(CaptureFrame f)
         {
             var res = new LaneResult { TopDown = new byte[W * H], Marks = new byte[W * H] };
             if (_quad == null) { res.Status = "Not calibrated"; return res; }
