@@ -11,6 +11,15 @@ namespace SecondSeat.Vision
         public double X(double yFromBottom) => A * yFromBottom * yFromBottom + B * yFromBottom + C;
     }
 
+    /// <summary>A possible lane line found in the picture.</summary>
+    public sealed class Candidate
+    {
+        public LineFit Fit;
+        public int Hits;           // windows (of NWin) with paint
+        public double YellowShare; // 0..1 of its paint that was yellow
+        public double X0 => Fit.X(0);
+    }
+
     /// <summary>What the detector found in one picture.</summary>
     public sealed class LaneResult
     {
@@ -18,35 +27,42 @@ namespace SecondSeat.Vision
         public double Confidence;          // 0..1
         public string Status;              // short reason, for the window
         public byte[] TopDown;             // grey top-down picture (W×H), for the window
-        public byte[] Marks;               // 255 where lane paint was found
+        public byte[] Marks;               // 255 = white-ish paint, 128 = yellow paint
         public int LeftHits, RightHits;    // windows (of NWin) that found paint
         public double WidthPx;             // lane width seen at the bottom row
+        public List<Candidate> Candidates = new List<Candidate>();
+        public bool LeftReal, RightReal;   // false = filled in from the other line and the lane width
     }
 
     /// <summary>
-    /// Finds the lane lines of the truck's own lane. All our own maths, no outside libraries:
-    ///  1. Warp the road ahead into a top-down picture using the 4 points from calibration
-    ///     (your lane's lines, near and far). In it the lane is a fixed width and lines are straight-ish.
-    ///  2. Mark thin bright stripes: pixels clearly brighter than the road on BOTH sides, measured
-    ///     relative to local brightness, so it works in shade and with headlights at night.
-    ///  3. Follow each line upward with sliding windows, then fit a gentle curve.
-    ///  4. Score how sure we are: how much of each line was seen, whether the lane width looks
-    ///     right, and whether it agrees with the last picture.
+    /// Finds the lane lines of the truck's own lane. All our own maths, no outside libraries.
+    ///  1. Warp the road ahead into a top-down picture using the 4 calibration points.
+    ///     In it every lane is about the same width (LanePx) and lines are near-vertical.
+    ///  2. Mark paint: thin stripes brighter than the road on both sides (relative to local
+    ///     brightness, so light concrete and night both work), plus thin stripes that are
+    ///     clearly yellow. The cut-off adapts to each picture (the brightest few percent).
+    ///  3. Find every candidate line (columns with paint near the bottom) and follow each one up
+    ///     with narrow windows that lock onto the strongest stripe, so a yellow line next to a
+    ///     white one doesn't get averaged into one.
+    ///  4. Choose the PAIR of lines that is about one lane wide, has the truck between them,
+    ///     stays parallel and agrees with the last picture. Lines that spread apart (exit ramps)
+    ///     don't count as a lane: follow the one that carries straight on.
     /// </summary>
     public sealed class LaneDetector
     {
         public const int W = 180, H = 240;            // top-down picture size
         public const int LaneLeftX = 60, LaneRightX = 120, LanePx = LaneRightX - LaneLeftX;
-        private const int NWin = 12, WinH = H / NWin, WinHalf = 12;
+        public const int NWin = 12;
+        private const int WinH = H / NWin, WinHalf = 7;
         private const int RidgeGap = 4;                // pixels to each side when testing for a stripe
+        private const double TruckX = W / 2.0;
 
-        private float[] _quad;                         // calibration, 8 values 0..1
+        private float[] _quad;
         private int _mapW, _mapH, _stride;
-        private int[] _srcIndex;                       // top-down pixel -> source pixel offset (or -1)
+        private int[] _srcIndex;
         private LineFit _prevL, _prevR;
         private double _widthPx = LanePx;
         private double _conf;
-        private double _prevCenterX = double.NaN;
 
         public bool Calibrated => _quad != null;
 
@@ -55,7 +71,7 @@ namespace SecondSeat.Vision
         {
             _quad = quad != null && quad.Length == 8 ? (float[])quad.Clone() : null;
             _srcIndex = null;
-            _prevL = default; _prevR = default; _conf = 0;
+            _prevL = default; _prevR = default; _conf = 0; _widthPx = LanePx;
         }
 
         // ------------------------------------------------------------------ 1. top-down warp
@@ -94,7 +110,6 @@ namespace SecondSeat.Vision
                 m[r, 0] = u; m[r, 1] = v; m[r, 2] = 1; m[r, 6] = -u * x; m[r, 7] = -v * x; m[r, 8] = x;
                 m[r + 1, 3] = u; m[r + 1, 4] = v; m[r + 1, 5] = 1; m[r + 1, 6] = -u * y; m[r + 1, 7] = -v * y; m[r + 1, 8] = y;
             }
-            // Gaussian elimination with partial pivoting.
             for (int c = 0; c < 8; c++)
             {
                 int p = c;
@@ -127,8 +142,9 @@ namespace SecondSeat.Vision
                 catch (Exception ex) { res.Status = "Calibration problem: " + ex.Message; return res; }
             }
 
-            // Grey top-down picture.
+            // Grey and "yellowness" top-down pictures.
             var g = res.TopDown;
+            var yel = new byte[W * H];
             var px = f.Bgra;
             long sum = 0; int valid = 0, laneValid = 0, laneTotal = 0;
             for (int i = 0; i < W * H; i++)
@@ -138,83 +154,240 @@ namespace SecondSeat.Vision
                 if (inLane) laneTotal++;
                 int s = _srcIndex[i];
                 if (s < 0 || s + 2 >= px.Length) continue;
-                int grey = (px[s] * 29 + px[s + 1] * 150 + px[s + 2] * 77) >> 8;
+                int b = px[s], gr = px[s + 1], r = px[s + 2];
+                int grey = (b * 29 + gr * 150 + r * 77) >> 8;
                 g[i] = (byte)grey;
+                int y = (r + gr) / 2 - b;                      // yellow: red+green high, blue low
+                yel[i] = (byte)Math.Clamp(y, 0, 255);
                 sum += grey; valid++;
                 if (inLane) laneValid++;
             }
-            // Only our own lane has to be in the picture; the sides may fall off the screen edges.
             if (laneValid < laneTotal * 3 / 4) { res.Status = "Your lane is off the picture: show vision your lane again"; return res; }
-            double mean = (double)sum / valid;
+            double mean = (double)sum / Math.Max(1, valid);
             if (mean < 2) { res.Status = "Picture is black: set the game to borderless or windowed"; Decay(res); return res; }
 
-            // 2. Stripe filter, relative to local brightness.
+            // 2. Paint: stripes in brightness (relative) or in yellowness.
             var ridge = new float[W * H];
-            double rs = 0, rs2 = 0; int rn = 0;
+            var isYellow = new bool[W * H];
+            var hist = new int[256];
+            int positives = 0;
             for (int v = 0; v < H; v++)
             {
                 int row = v * W;
                 for (int u = RidgeGap + 1; u < W - RidgeGap - 1; u++)
                 {
-                    double c = (g[row + u - 1] + g[row + u] * 2 + g[row + u + 1]) / 4.0;
-                    double l = (g[row + u - RidgeGap - 1] + g[row + u - RidgeGap] + g[row + u - RidgeGap + 1]) / 3.0;
-                    double r = (g[row + u + RidgeGap - 1] + g[row + u + RidgeGap] + g[row + u + RidgeGap + 1]) / 3.0;
-                    double diff = c - Math.Max(l, r);
-                    if (diff <= 0) continue;
-                    double norm = diff * 100 / ((l + r) / 2 + 20);
-                    ridge[row + u] = (float)norm;
-                    rs += norm; rs2 += norm * norm; rn++;
+                    double rg = Stripe(g, row, u, relative: true);
+                    double ry = Stripe(yel, row, u, relative: false) * 1.5;
+                    double best = Math.Max(rg, ry);
+                    if (best <= 0) continue;
+                    ridge[row + u] = (float)best;
+                    isYellow[row + u] = ry > rg;
+                    hist[Math.Min(255, (int)best)]++;
+                    positives++;
                 }
             }
-            if (rn == 0) { res.Status = "No lane paint visible"; Decay(res); return res; }
-            double rMean = rs / rn, rStd = Math.Sqrt(Math.Max(0, rs2 / rn - rMean * rMean));
-            double threshold = Math.Max(15, rMean + 2 * rStd);
-            for (int i = 0; i < W * H; i++) if (ridge[i] >= threshold) res.Marks[i] = 255;
+            if (positives == 0) { res.Status = "No lane paint visible"; Decay(res); return res; }
+            // Keep the strongest ~5% of stripes, but never accept faint noise or reject strong paint.
+            int want = (int)(positives * 0.05), acc = 0, p95 = 255;
+            for (int k = 255; k >= 0; k--) { acc += hist[k]; if (acc >= want) { p95 = k; break; } }
+            double threshold = Math.Clamp(p95, 10, 40);
+            for (int i = 0; i < W * H; i++)
+                if (ridge[i] >= threshold) res.Marks[i] = (byte)(isYellow[i] ? 128 : 255);
 
-            // 3. Follow each line.
-            res.Left = Follow(res.Marks, _prevL, LaneLeftX, out res.LeftHits);
-            res.Right = Follow(res.Marks, _prevR, LaneRightX, out res.RightHits);
-            res.Left = Smooth(res.Left, _prevL);
-            res.Right = Smooth(res.Right, _prevR);
+            // 3. Candidate lines.
+            res.Candidates = FindCandidates(res.Marks);
 
-            // 4. Centre line and confidence.
-            double conf;
-            if (res.Left.Valid && res.Right.Valid)
+            // 4. Pick our lane.
+            Choose(res, mean);
+            return res;
+        }
+
+        /// <summary>How much brighter a pixel is than the road a few pixels to both sides.</summary>
+        private static double Stripe(byte[] img, int row, int u, bool relative)
+        {
+            double c = (img[row + u - 1] + img[row + u] * 2 + img[row + u + 1]) / 4.0;
+            double l = (img[row + u - RidgeGap - 1] + img[row + u - RidgeGap] + img[row + u - RidgeGap + 1]) / 3.0;
+            double r = (img[row + u + RidgeGap - 1] + img[row + u + RidgeGap] + img[row + u + RidgeGap + 1]) / 3.0;
+            double diff = c - Math.Max(l, r);
+            if (diff <= 0) return 0;
+            return relative ? diff * 100 / ((l + r) / 2 + 20) : diff;
+        }
+
+        // ------------------------------------------------------------------ 3. candidates
+
+        private static List<Candidate> FindCandidates(byte[] marks)
+        {
+            // Paint per column in the bottom 45%, lightly smoothed.
+            var col = new double[W];
+            for (int u = 0; u < W; u++)
             {
-                double w = res.Right.X(0) - res.Left.X(0);
-                res.WidthPx = w;
-                bool widthOk = Math.Abs(w - LanePx) / LanePx < 0.35;
-                if (widthOk) _widthPx = _widthPx * 0.9 + w * 0.1;
-                res.Center = new LineFit
-                {
-                    A = (res.Left.A + res.Right.A) / 2, B = (res.Left.B + res.Right.B) / 2, C = (res.Left.C + res.Right.C) / 2, Valid = true,
-                };
-                conf = (res.LeftHits + res.RightHits) / (2.0 * NWin) * (widthOk ? 1.0 : 0.4);
-                res.Status = widthOk ? "Both lines" : "Lane width looks wrong";
+                int c = 0;
+                for (int v = (int)(H * 0.55); v < H; v++) if (marks[v * W + u] != 0) c++;
+                col[u] = c;
             }
-            else if (res.Left.Valid || res.Right.Valid)
+            var sm = new double[W];
+            for (int u = 1; u < W - 1; u++) sm[u] = (col[u - 1] + col[u] * 2 + col[u + 1]) / 4;
+
+            var peaks = new List<(int X, double Count)>();
+            for (int u = 2; u < W - 2; u++)
+                if (sm[u] >= 4 && sm[u] >= sm[u - 1] && sm[u] >= sm[u + 1] && sm[u] >= sm[u - 2] && sm[u] >= sm[u + 2])
+                    peaks.Add((u, sm[u]));
+            peaks.Sort((a, b) => b.Count.CompareTo(a.Count));
+
+            var chosen = new List<int>();
+            foreach (var p in peaks)
             {
-                var side = res.Left.Valid ? res.Left : res.Right;
-                double shift = res.Left.Valid ? _widthPx / 2 : -_widthPx / 2;
-                res.Center = new LineFit { A = side.A, B = side.B, C = side.C + shift, Valid = true };
-                conf = (res.Left.Valid ? res.LeftHits : res.RightHits) / (double)NWin * 0.6;
-                res.Status = res.Left.Valid ? "Left line only" : "Right line only";
+                bool near = false;
+                foreach (var c in chosen) if (Math.Abs(c - p.X) < 8) { near = true; break; }
+                if (!near) chosen.Add(p.X);
+                if (chosen.Count >= 8) break;
+            }
+
+            var list = new List<Candidate>();
+            foreach (var x in chosen)
+            {
+                var cand = Follow(marks, x);
+                if (cand != null) list.Add(cand);
+            }
+            list.Sort((a, b) => a.X0.CompareTo(b.X0));
+            return list;
+        }
+
+        /// <summary>Follow one line upward with narrow windows that lock onto the strongest stripe.</summary>
+        private static Candidate Follow(byte[] marks, int startX)
+        {
+            var xs = new List<double>(); var ys = new List<double>();
+            int hits = 0, yellow = 0, total = 0;
+            double cx = startX, step = 0;
+            for (int win = 0; win < NWin; win++)
+            {
+                int yTop = H - (win + 1) * WinH, yBot = H - win * WinH;
+                int x0 = (int)Math.Max(1, cx - WinHalf), x1 = (int)Math.Min(W - 2, cx + WinHalf);
+                // Strongest column (with neighbours) inside the window.
+                int bestU = -1, bestCount = 0;
+                for (int u = x0; u <= x1; u++)
+                {
+                    int c = 0;
+                    for (int v = yTop; v < yBot; v++)
+                        for (int du = -1; du <= 1; du++)
+                            if (marks[v * W + u + du] != 0) c++;
+                    if (c > bestCount) { bestCount = c; bestU = u; }
+                }
+                if (bestCount >= 3)
+                {
+                    hits++;
+                    for (int v = yTop; v < yBot; v++)
+                        for (int u = Math.Max(0, bestU - 2); u <= Math.Min(W - 1, bestU + 2); u++)
+                        {
+                            byte m = marks[v * W + u];
+                            if (m == 0) continue;
+                            xs.Add(u); ys.Add(H - 1 - v); total++;
+                            if (m == 128) yellow++;
+                        }
+                    step = Math.Clamp(bestU - cx, -4, 4);
+                    cx = bestU;
+                }
+                else cx += step;   // carry on through gaps (dashed lines)
+                if (cx < 0 || cx >= W) break;
+            }
+            if (hits < 3 || xs.Count < 6) return null;
+
+            var fit = FitRobust(xs, ys);
+            return new Candidate { Fit = fit, Hits = hits, YellowShare = total > 0 ? (double)yellow / total : 0 };
+        }
+
+        // ------------------------------------------------------------------ 4. choose our lane
+
+        private void Choose(LaneResult res, double mean)
+        {
+            var cands = res.Candidates;
+            double expW = _widthPx;
+            bool havePrev = _prevL.Valid && _prevR.Valid;
+            double yMid = H * 0.6;
+
+            // Best pair: one lane wide, truck between, parallel, continuous with last picture.
+            Candidate bestA = null, bestB = null;
+            double bestScore = double.MaxValue, bestParallel = 0, bestW = 0;
+            for (int i = 0; i < cands.Count; i++)
+                for (int j = i + 1; j < cands.Count; j++)
+                {
+                    var a = cands[i]; var b = cands[j];
+                    double w0 = b.X0 - a.X0;
+                    if (Math.Abs(w0 - expW) > expW * 0.3) continue;
+                    if (a.X0 > TruckX + 6 || b.X0 < TruckX - 6) continue;          // truck must be in this lane
+                    double wMid = b.Fit.X(yMid) - a.Fit.X(yMid);
+                    double parallel = Math.Abs(wMid - w0) / expW;
+                    double cont = havePrev ? (Math.Abs(a.X0 - _prevL.X(0)) + Math.Abs(b.X0 - _prevR.X(0))) / expW : 0.3;
+                    double score = Math.Abs(w0 - expW) / expW * 2 + Math.Min(parallel, 1) * 1.5
+                                 + (2.0 * NWin - a.Hits - b.Hits) / (2.0 * NWin) + Math.Min(cont, 1.5);
+                    if (score < bestScore) { bestScore = score; bestA = a; bestB = b; bestParallel = parallel; bestW = w0; }
+                }
+
+            double conf;
+            LineFit left = default, right = default;
+            if (bestA != null && bestParallel <= 0.3)
+            {
+                left = bestA.Fit; right = bestB.Fit;
+                res.LeftReal = res.RightReal = true;
+                res.LeftHits = bestA.Hits; res.RightHits = bestB.Hits;
+                res.WidthPx = bestW;
+                _widthPx = Math.Clamp(_widthPx * 0.95 + bestW * 0.05, LanePx * 0.75, LanePx * 1.3);
+                conf = (bestA.Hits + bestB.Hits) / (2.0 * NWin) * (1 - Math.Abs(bestW - expW) / expW);
+                res.Status = "Both lines";
             }
             else
             {
-                conf = 0;
-                res.Status = mean < 25 ? "Too dark to see the lines" : "Can't find the lines";
+                // One trustworthy line: the one that carries on from last picture (or, at a split,
+                // the one that runs straight), then fill in the other from the lane width.
+                Candidate one = null; bool isLeft = true; double oneScore = double.MaxValue;
+                foreach (var c in cands)
+                {
+                    bool leftSide = c.X0 <= TruckX;
+                    double dist = leftSide ? Math.Abs(c.X0 - (havePrev ? _prevL.X(0) : LaneLeftX))
+                                           : Math.Abs(c.X0 - (havePrev ? _prevR.X(0) : LaneRightX));
+                    if (dist > expW * 0.35) continue;
+                    double straight = Math.Abs(c.Fit.B) + Math.Abs(c.Fit.A) * H;    // bending away = likely a ramp edge
+                    double s = dist / expW + straight * 0.5 + (NWin - c.Hits) / (double)NWin;
+                    if (s < oneScore) { oneScore = s; one = c; isLeft = leftSide; }
+                }
+                if (one != null)
+                {
+                    var fit = one.Fit;
+                    var other = new LineFit { A = fit.A, B = fit.B, C = fit.C + (isLeft ? expW : -expW), Valid = true };
+                    if (isLeft) { left = fit; right = other; res.LeftReal = true; res.LeftHits = one.Hits; }
+                    else { right = fit; left = other; res.RightReal = true; res.RightHits = one.Hits; }
+                    res.WidthPx = expW;
+                    conf = one.Hits / (double)NWin * 0.6;
+                    res.Status = bestA != null ? "Road splits ahead (exit?): following the straight line"
+                                               : isLeft ? "Left line only" : "Right line only";
+                }
+                else
+                {
+                    conf = 0;
+                    res.Status = mean < 25 ? "Too dark to see the lines" : "Can't find your lane's lines";
+                }
             }
 
-            // A big jump from the last picture is suspicious.
-            if (res.Center.Valid && !double.IsNaN(_prevCenterX) && Math.Abs(res.Center.X(0) - _prevCenterX) > LanePx * 0.25) conf *= 0.6;
-            _prevCenterX = res.Center.Valid ? res.Center.X(0) : double.NaN;
+            if (left.Valid && right.Valid)
+            {
+                // Smooth with the last picture unless the lane jumped (a lane change happened).
+                bool jumped = havePrev && Math.Abs((left.X(0) + right.X(0)) / 2 - (_prevL.X(0) + _prevR.X(0)) / 2) > expW * 0.4;
+                if (!jumped && havePrev) { left = Blend(left, _prevL); right = Blend(right, _prevR); }
+                if (jumped) conf *= 0.7;
+                res.Left = left; res.Right = right;
+                res.Center = new LineFit { A = (left.A + right.A) / 2, B = (left.B + right.B) / 2, C = (left.C + right.C) / 2, Valid = true };
+                _prevL = left; _prevR = right;
+            }
+            else { _prevL = default; _prevR = default; }
 
-            _conf = _conf * 0.6 + conf * 0.4;
+            _conf = _conf * 0.6 + Math.Clamp(conf, 0, 1) * 0.4;
             res.Confidence = Math.Clamp(_conf, 0, 1);
-            _prevL = res.Left.Valid ? res.Left : default;
-            _prevR = res.Right.Valid ? res.Right : default;
-            return res;
+        }
+
+        private static LineFit Blend(LineFit now, LineFit prev)
+        {
+            const double k = 0.55;
+            return new LineFit { A = prev.A * (1 - k) + now.A * k, B = prev.B * (1 - k) + now.B * k, C = prev.C * (1 - k) + now.C * k, Valid = true };
         }
 
         private void Decay(LaneResult res)
@@ -224,60 +397,23 @@ namespace SecondSeat.Vision
             _prevL = default; _prevR = default;
         }
 
-        private static LineFit Smooth(LineFit now, LineFit prev)
+        // ------------------------------------------------------------------ fitting
+
+        /// <summary>Curve fit, then drop points more than 4 px off and fit again.</summary>
+        private static LineFit FitRobust(List<double> xs, List<double> ys)
         {
-            if (!now.Valid || !prev.Valid) return now;
-            const double k = 0.5;
-            return new LineFit { A = prev.A * (1 - k) + now.A * k, B = prev.B * (1 - k) + now.B * k, C = prev.C * (1 - k) + now.C * k, Valid = true };
+            var fit = Fit(xs, ys);
+            var kx = new List<double>(); var ky = new List<double>();
+            for (int i = 0; i < xs.Count; i++)
+                if (Math.Abs(xs[i] - fit.X(ys[i])) <= 4) { kx.Add(xs[i]); ky.Add(ys[i]); }
+            return kx.Count >= 6 && kx.Count < xs.Count ? Fit(kx, ky) : fit;
         }
 
-        /// <summary>Sliding windows from the bottom up, then a least-squares curve.</summary>
-        private static LineFit Follow(byte[] marks, LineFit prev, int expectedX, out int hits)
+        private static LineFit Fit(List<double> xs, List<double> ys)
         {
-            hits = 0;
-            double cx;
-            if (prev.Valid) cx = prev.X(0);
-            else
-            {
-                // Strongest column of paint near where this line should be, in the bottom third.
-                int best = -1, bestCount = 0;
-                for (int u = Math.Max(0, expectedX - 30); u < Math.Min(W, expectedX + 30); u++)
-                {
-                    int count = 0;
-                    for (int v = H * 2 / 3; v < H; v++) if (marks[v * W + u] != 0) count++;
-                    if (count > bestCount) { bestCount = count; best = u; }
-                }
-                if (best < 0 || bestCount < 5) return default;
-                cx = best;
-            }
-
-            var xs = new List<double>(); var ys = new List<double>();
-            double step = 0;
-            for (int win = 0; win < NWin; win++)
-            {
-                int yTop = H - (win + 1) * WinH, yBot = H - win * WinH;
-                if (prev.Valid) cx = prev.X(win * WinH + WinH / 2.0);   // follow last picture's curve
-                int x0 = (int)Math.Max(0, cx - WinHalf), x1 = (int)Math.Min(W - 1, cx + WinHalf);
-                double sx = 0; int n = 0;
-                for (int v = yTop; v < yBot; v++)
-                    for (int u = x0; u <= x1; u++)
-                        if (marks[v * W + u] != 0) { xs.Add(u); ys.Add(H - 1 - v); sx += u; n++; }
-                if (n >= 4)
-                {
-                    hits++;
-                    double nx = sx / n;
-                    step = nx - cx;
-                    cx = nx;
-                }
-                else cx += step;   // carry on in the same direction through gaps (dashed lines)
-                if (cx < 0 || cx >= W) break;
-            }
-            if (hits < 3) return default;
-
             double minY = double.MaxValue, maxY = double.MinValue;
             foreach (var y in ys) { if (y < minY) minY = y; if (y > maxY) maxY = y; }
-            bool curve = maxY - minY > H * 0.35;
-            return Fit(xs, ys, curve);
+            return Fit(xs, ys, maxY - minY > H * 0.35);
         }
 
         /// <summary>Least squares x = a·y² + b·y + c (or a straight line).</summary>
@@ -294,7 +430,6 @@ namespace SecondSeat.Vision
                 return new LineFit { B = b, C = (sx - b * sy) / n, Valid = true };
             }
 
-            // Normal equations for [a b c].
             double s0 = n, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
             for (int i = 0; i < n; i++)
             {
@@ -317,7 +452,6 @@ namespace SecondSeat.Vision
                 }
             }
             var fit = new LineFit { A = m[0, 3] / m[0, 0], B = m[1, 3] / m[1, 1], C = m[2, 3] / m[2, 2], Valid = true };
-            // A curve bending wildly is noise: fall back to straight.
             if (Math.Abs(fit.A) * H * H > LanePx * 1.5) return Fit(xs, ys, false);
             return fit;
         }

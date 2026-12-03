@@ -33,6 +33,7 @@ namespace SecondSeat.Brains
     ///      outside before a big curve (the trailer cuts in).
     ///   4. Speed (full drive): the most careful of set speed, speed limit, the map's
     ///      comfortable curve speed (if the map knows the road), and vision's confidence.
+    ///   Blinker on: 2nd|Seat stops steering so you can change lanes; it picks up the new lane after.
     ///   5. The map never stops 2nd|Seat on its own: if it doesn't know the road, it just
     ///      gives no hints.
     /// </summary>
@@ -72,6 +73,24 @@ namespace SecondSeat.Brains
             // 1. Player takeover.
             float playerBrake = InputIncludesSeat ? truck.InBrake - _last.Brake : truck.InBrake;
             if (playerBrake > 0.1f) return Reset("You pressed the brake");
+
+            // Blinker on = you're changing lanes or turning: 2nd|Seat lets go of the wheel (lines
+            // crossing under the truck won't make it hand back) and keeps the lane you're in after.
+            if (truck.BlinkerLeft || truck.BlinkerRight)
+            {
+                why.Add("blinker on: you steer");
+                if (Mode == DriveMode.LaneAssist)
+                {
+                    _last = new DriveCommand(0, 0, 0);
+                    return new Decision { Command = _last, Why = why };
+                }
+                double hold = SetSpeed;
+                if (truck.SpeedLimit > 0) hold = Math.Min(hold, truck.SpeedLimit);
+                if (map?.Readout?.OnRoad == true) hold = Math.Min(hold, map.ComfortSpeed);
+                var (th, br) = _speed.Update(truck.Speed, hold, dt);
+                _last = new DriveCommand(0, th, br);
+                return new Decision { Command = _last, TargetSpeed = hold, Why = why };
+            }
 
             // 2. Vision has to see the lane.
             if (vision == null) return Reset("Vision isn't running");

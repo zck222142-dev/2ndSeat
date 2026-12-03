@@ -34,10 +34,11 @@ namespace SecondSeat.UI
             for (int i = 0; i < W * H; i++)
             {
                 int g = r.TopDown[i] / 2;   // dim the picture so the overlays stand out
-                _px[i] = r.Marks[i] != 0 ? Rgb(63, 193, 201) : Rgb(g, g, g);
+                _px[i] = r.Marks[i] == 255 ? Rgb(63, 193, 201) : r.Marks[i] == 128 ? Rgb(230, 140, 40) : Rgb(g, g, g);
             }
-            if (r.Left.Valid) Line(r.Left, Rgb(242, 200, 60));
-            if (r.Right.Valid) Line(r.Right, Rgb(242, 200, 60));
+            foreach (var c in r.Candidates) Line(c.Fit, Rgb(110, 110, 120), dashed: false, thin: true);
+            if (r.Left.Valid) Line(r.Left, Rgb(242, 200, 60), dashed: !r.LeftReal);
+            if (r.Right.Valid) Line(r.Right, Rgb(242, 200, 60), dashed: !r.RightReal);
             if (r.Center.Valid) Line(r.Center, Rgb(255, 255, 255));
 
             // Where the truck's centre is (calibrated with the truck centred in its lane).
@@ -45,13 +46,14 @@ namespace SecondSeat.UI
             Write();
         }
 
-        private void Line(LineFit f, int colour)
+        private void Line(LineFit f, int colour, bool dashed = false, bool thin = false)
         {
             const int W = LaneDetector.W, H = LaneDetector.H;
             for (int v = 0; v < H; v++)
             {
+                if (dashed && (v / 6) % 2 == 1) continue;
                 int x = (int)Math.Round(f.X(H - 1 - v));
-                for (int dx = 0; dx < 2; dx++)
+                for (int dx = 0; dx < (thin ? 1 : 2); dx++)
                     if (x + dx >= 0 && x + dx < W) _px[v * W + x + dx] = colour;
             }
         }

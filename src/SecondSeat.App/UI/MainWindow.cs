@@ -232,7 +232,7 @@ namespace SecondSeat.UI
                 $"Sure      {conf:P0}{(conf >= 0.55 ? "" : "  (too low to drive)")}\n" +
                 $"Seeing    {rep.Status}\n" +
                 (rep.LaneOffset is float off ? $"Position  {Math.Abs(off):0.0} m {(off > 0.05 ? "left" : off < -0.05 ? "right" : "")} of centre\n" : "") +
-                $"\nTeal = paint found\nYellow = lane lines\nWhite = lane middle\nRed = your truck";
+                $"\nTeal / orange = white / yellow paint\nGrey = possible lines\nYellow = your lane (dashed = guessed)\nWhite = lane middle\nRed = your truck";
         }
 
         private UIElement BuildMapCard()
