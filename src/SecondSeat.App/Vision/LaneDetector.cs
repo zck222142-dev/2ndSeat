@@ -203,10 +203,11 @@ namespace SecondSeat.Vision
                 }
             }
             if (positives == 0) { res.Status = "No lane paint visible"; Decay(res); return res; }
-            // Keep the strongest ~5% of stripes, but never accept faint noise or reject strong paint.
+            // Cut-off from the strongest ~5% of stripes, set low enough for faint paint on light
+            // concrete; random texture that slips through is removed by the dot filter below.
             int want = (int)(positives * 0.05), acc = 0, p95 = 255;
             for (int k = 255; k >= 0; k--) { acc += hist[k]; if (acc >= want) { p95 = k; break; } }
-            double threshold = Math.Clamp(p95, 10, 40);
+            double threshold = Math.Clamp(p95 * 0.6, 8, 25);
             var raw = new byte[W * H];
             for (int i = 0; i < W * H; i++)
                 if (ridge[i] >= threshold) raw[i] = (byte)(isYellow[i] ? 128 : 255);
@@ -240,7 +241,8 @@ namespace SecondSeat.Vision
         /// <summary>How much brighter a pixel is than the road a few pixels to both sides.</summary>
         private static double Stripe(byte[] img, int row, int u, bool relative)
         {
-            double c = (img[row + u - 1] + img[row + u] * 2 + img[row + u + 1]) / 4.0;
+            // Centre: smoothed, but a 1-pixel line (far away / thin paint) keeps its full brightness.
+            double c = Math.Max((img[row + u - 1] + img[row + u] * 2 + img[row + u + 1]) / 4.0, img[row + u]);
             double l = (img[row + u - RidgeGap - 1] + img[row + u - RidgeGap] + img[row + u - RidgeGap + 1]) / 3.0;
             double r = (img[row + u + RidgeGap - 1] + img[row + u + RidgeGap] + img[row + u + RidgeGap + 1]) / 3.0;
             double diff = c - Math.Max(l, r);

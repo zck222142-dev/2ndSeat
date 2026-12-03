@@ -35,6 +35,9 @@ namespace SecondSeat.UI
         /// <summary>The result, if saved: 8 values (x, y for each of the 4 points), 0..1.</summary>
         public float[] Quad { get; private set; }
 
+        /// <summary>Lane width near ÷ lane width far, in the picture (≈ far distance ÷ near distance).</summary>
+        public double WidthRatio { get; private set; }
+
         public CalibrationWindow(CaptureFrame frame)
         {
             _frame = frame;
@@ -48,8 +51,9 @@ namespace SecondSeat.UI
 
             _prompt = Ui.Body(Steps[0], Ui.Text);
             _prompt.FontSize = 16;
-            var tip = Ui.Body("Two corners on the lane's lines just in front of the truck's nose, two further ahead where the lines are still clear. " +
-                              "Take this picture on a straight road, with the truck in the middle of its lane.");
+            var tip = Ui.Body("Near corners: on the lane's lines just above the hood / in front of the truck's nose. " +
+                              "Far corners: about halfway between there and the horizon (not right at the horizon: far-away road bends a lot on hills). " +
+                              "Take this picture on a straight, flat road, with the truck in the middle of its lane.");
 
             var bmp = BitmapSource.Create(frame.Width, frame.Height, 96, 96, PixelFormats.Bgr32, null, frame.Bgra, frame.Stride);
             bmp.Freeze();
@@ -65,7 +69,25 @@ namespace SecondSeat.UI
             _image.SizeChanged += (_, __) => Redraw();
 
             var retry = Ui.Secondary("Start over", () => { _points.Clear(); Redraw(); });
-            _save = Ui.Primary("Save", () => { Quad = ToQuad(); DialogResult = true; });
+            _save = Ui.Primary("Save", () =>
+            {
+                Quad = ToQuad();
+                // How much narrower the lane looks far away tells how far away it is (about).
+                double nearW = Math.Abs(Quad[2] - Quad[0]), farW = Math.Abs(Quad[6] - Quad[4]);
+                WidthRatio = farW > 1e-6 ? nearW / farW : 0;
+                if (WidthRatio > 4.5 &&
+                    MessageBox.Show("The far corners are very far away (the lane is " + WidthRatio.ToString("0.0") +
+                                    "× narrower there). Hills and curves get exaggerated that far out.\n\n" +
+                                    "Pick the far corners closer (about halfway up the road)?", "2nd|Seat",
+                                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                {
+                    var keep = Sorted();
+                    _points.Clear(); _points.Add(keep[0]); _points.Add(keep[1]);
+                    Redraw();
+                    return;
+                }
+                DialogResult = true;
+            });
             _save.IsEnabled = false;
             var cancel = Ui.Secondary("Cancel", () => DialogResult = false);
 
@@ -129,7 +151,9 @@ namespace SecondSeat.UI
                 _overlay.Children.Add(label);
             }
 
-            _prompt.Text = _points.Count < 4 ? Steps[_points.Count] : "Looks right? Press Save. (The shape should cover just your lane.)";
+            _prompt.Text = _points.Count < 4
+                ? (_points.Count == 2 && _points[0].Y > 0.5 && _points[1].Y > 0.5 ? "Now the 2 FAR corners, about halfway up the road. " + Steps[2] : Steps[_points.Count])
+                : "Looks right? Press Save. (The shape should cover just your lane.)";
             _save.IsEnabled = _points.Count == 4;
         }
 
