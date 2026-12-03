@@ -74,6 +74,9 @@ namespace SecondSeat.Brains
         private readonly SceneAnalyzer _scene = new SceneAnalyzer();
         private SceneLayout _lastScene;
         private double _viewMatch = 1;
+
+        /// <summary>Which game camera is active (from its keys).</summary>
+        public CameraWatcher Camera { get; } = new CameraWatcher();
         private int _goodFrames;
 
         /// <summary>Remember the current picture as "my driving camera view" (called after calibration).</summary>
@@ -179,21 +182,21 @@ namespace SecondSeat.Brains
                 return;
             }
 
-            // Still the camera view you set up? (Cab interior / chase camera / map screen = no.)
-            var sig = ViewCheck.Signature(f, _settings.VisionQuad);
-            double match = 1;
-            if (_settings.VisionViewRef != null) match = ViewCheck.Match(sig, _settings.VisionViewRef);
-            _viewMatch = _viewMatch * 0.7 + match * 0.3;
-            if (_settings.VisionViewRef != null && _viewMatch < ViewCheck.MatchNeeded)
+            // Still the camera you set up? Tracked from the game's camera keys (1–8).
+            int cam = Camera.Current;
+            if (_settings.DrivingCamera > 0 && cam > 0 && cam != _settings.DrivingCamera)
             {
                 _latest = new VisionReport
                 {
-                    CapturedUtc = f.CapturedUtc, Confidence = 0, ViewMatch = _viewMatch,
-                    Status = "Camera view doesn't match your setup: switch back to the camera you showed vision your lane with",
+                    CapturedUtc = f.CapturedUtc, Confidence = 0,
+                    Status = $"You're in camera {cam}: vision works in camera {_settings.DrivingCamera} (the one you set it up with)",
                 };
                 try { FrameProcessed?.Invoke(f, _latest); } catch { }
                 return;
             }
+            // Picture comparison is kept for recordings only (too unreliable to stop vision).
+            var sig = ViewCheck.Signature(f, _settings.VisionQuad);
+            if (_settings.VisionViewRef != null) _viewMatch = _viewMatch * 0.7 + ViewCheck.Match(sig, _settings.VisionViewRef) * 0.3;
 
             _detector.MapShape = MapShapeFor(truck, _map());
             var lane = _detector.Process(f);
@@ -304,6 +307,7 @@ namespace SecondSeat.Brains
 
         public void Dispose()
         {
+            Camera.Dispose();
             _watch.Dispose();
             _capture.Dispose();
         }

@@ -97,6 +97,9 @@ namespace SecondSeat.Core
         /// when you switch to another camera. Taken automatically.</summary>
         public float[] VisionViewRef { get; set; }
 
+        /// <summary>Game camera key (1–8) you drive with, set at calibration; 0 = don't check.</summary>
+        public int DrivingCamera { get; set; }
+
         /// <summary>Lane width, metres (ATS lanes are about 3.7 m).</summary>
         public double LaneWidth { get; set; } = 3.7;
 

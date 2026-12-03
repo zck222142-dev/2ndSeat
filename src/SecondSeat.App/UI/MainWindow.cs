@@ -46,6 +46,7 @@ namespace SecondSeat.UI
         private SceneView _sceneView;
         private TextBlock _visionStatus, _visionInfo, _fpsValue;
         private Button _calibrateBtn, _captureModeBtn;
+        private TextBlock _cameraValue;
         private Button _testBtn;
 
         // Key bind capture
@@ -157,6 +158,11 @@ namespace SecondSeat.UI
                 _settings.Save();
             });
             var savePic = Ui.Secondary("Save picture", SaveVisionPicture);
+            _cameraValue = BigValue(); _cameraValue.FontSize = 14; _cameraValue.MinWidth = 110;
+            var camRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            camRow.Children.Add(new TextBlock { Text = "Driving camera", Foreground = Ui.Text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) });
+            camRow.Children.Add(StepperRow(_cameraValue, () => ChangeCamera(-1), () => ChangeCamera(+1)));
+            camRow.Children.Add(new TextBlock { Text = "the game camera key you drive in (vision pauses in other cameras)", Foreground = Ui.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 220 });
             var buttons = Ui.Row(_calibrateBtn, _captureModeBtn, savePic);
             buttons.Margin = new Thickness(0, 10, 0, 0);
             _visionView = new VisionView { Margin = new Thickness(0, 12, 16, 0) };
@@ -172,7 +178,7 @@ namespace SecondSeat.UI
             return Ui.Card(Ui.Stack(
                 Heading("What vision sees"),
                 Ui.Body("Vision drives the lane. Show it your lane once (any camera view), then check the white line follows your lane's middle."),
-                _visionStatus, fpsRow, buttons, viewRow, stepBack, _sceneView));
+                _visionStatus, fpsRow, camRow, buttons, viewRow, stepBack, _sceneView));
         }
 
         private void ChangeFps(int dir)
@@ -184,6 +190,13 @@ namespace SecondSeat.UI
             _settings.VisionFps = choices[i];
             _settings.Save();
             RefreshFps();
+        }
+
+        private void ChangeCamera(int dir)
+        {
+            _settings.DrivingCamera = Math.Clamp(_settings.DrivingCamera + dir, 0, 8);
+            _settings.Save();
+            _cameraValue.Text = _settings.DrivingCamera > 0 ? $"camera {_settings.DrivingCamera}" : "don't check";
         }
 
         private void RefreshFps() => _fpsValue.Text = $"{_settings.VisionFps} per second";
@@ -201,6 +214,7 @@ namespace SecondSeat.UI
             {
                 _settings.VisionQuad = win.Quad;   // a new array: vision picks it up within a second
                 _engine.Vision.TakeViewReference(); // this is the camera view to drive with
+                if (_engine.Vision.Camera.Current > 0) _settings.DrivingCamera = _engine.Vision.Camera.Current;
                 // The far edge's distance follows from how much narrower the lane looks there.
                 if (win.WidthRatio > 1.2) _settings.VisionFar = Math.Clamp(_settings.VisionNear * win.WidthRatio, 12, 80);
                 _settings.Save();
@@ -236,6 +250,7 @@ namespace SecondSeat.UI
                 (v.FramesPerSecond > 0 ? $" · {v.FramesPerSecond:0} pictures/s · {v.ProcessMs:0} ms each" : "") +
                 (calibrated ? "" : "\nNot set up yet: press \"Show vision your lane\".");
             _calibrateBtn.Content = calibrated ? "Show vision your lane again" : "Show vision your lane";
+            _cameraValue.Text = _settings.DrivingCamera > 0 ? $"camera {_settings.DrivingCamera}" : "don't check";
             _captureModeBtn.Content = _settings.CaptureWholeScreen ? "Capturing: whole screen" : "Capturing: game window";
 
             _visionView.Update(rep?.Lane, rep?.Scene);

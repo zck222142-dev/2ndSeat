@@ -528,6 +528,14 @@ namespace SecondSeat.Vision
                 if (agree < 0.75) res.Status += " · doesn't match the map's road shape";
             }
 
+            // Driving over a line (between lanes): which lane is "ours" is a guess, so be less sure.
+            if (left.Valid && right.Valid)
+            {
+                double off = Math.Abs((left.X(0) + right.X(0)) / 2 - TruckX) / expW;   // 0.5 = right on the line
+                conf *= Math.Clamp(1 - (off - 0.3) * 2, 0.45, 1);
+                if (off > 0.38) res.Status += " · you're over a line";
+            }
+
             if (left.Valid && right.Valid)
             {
                 // Smooth with the last picture unless the lane jumped (a lane change happened).
