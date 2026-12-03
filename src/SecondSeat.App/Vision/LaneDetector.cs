@@ -17,6 +17,7 @@ namespace SecondSeat.Vision
         public LineFit Fit;
         public int Hits;           // windows (of NWin) with paint
         public double YellowShare; // 0..1 of its paint that was yellow
+        public bool Double;        // part of a double line (we keep the stripe nearest the truck)
         public double X0 => Fit.X(0);
     }
 
@@ -63,6 +64,7 @@ namespace SecondSeat.Vision
         private LineFit _prevL, _prevR;
         private double _widthPx = LanePx;
         private double _conf;
+        private DateTime _now, _lastBothUtc = DateTime.MinValue, _lastSeenUtc = DateTime.MinValue;
 
         public bool Calibrated => _quad != null;
 
@@ -134,6 +136,7 @@ namespace SecondSeat.Vision
         public LaneResult Process(CaptureFrame f)
         {
             var res = new LaneResult { TopDown = new byte[W * H], Marks = new byte[W * H] };
+            _now = f.CapturedUtc;
             if (_quad == null) { res.Status = "Not calibrated"; return res; }
             if (_srcIndex == null || _mapW != f.Width || _mapH != f.Height || _stride != f.Stride)
             {
@@ -191,8 +194,25 @@ namespace SecondSeat.Vision
             int want = (int)(positives * 0.05), acc = 0, p95 = 255;
             for (int k = 255; k >= 0; k--) { acc += hist[k]; if (acc >= want) { p95 = k; break; } }
             double threshold = Math.Clamp(p95, 10, 40);
+            var raw = new byte[W * H];
             for (int i = 0; i < W * H; i++)
-                if (ridge[i] >= threshold) res.Marks[i] = (byte)(isYellow[i] ? 128 : 255);
+                if (ridge[i] >= threshold) raw[i] = (byte)(isYellow[i] ? 128 : 255);
+
+            // Drop dots (reflectors, cat's eyes, glare): paint has to run along the road for at
+            // least 5 of the 7 rows around it (allowing a pixel of sideways drift).
+            for (int v = 3; v < H - 3; v++)
+                for (int u = 1; u < W - 1; u++)
+                {
+                    int i = v * W + u;
+                    if (raw[i] == 0) continue;
+                    int rows = 0;
+                    for (int dv = -3; dv <= 3; dv++)
+                    {
+                        int j = (v + dv) * W + u;
+                        if (raw[j - 1] != 0 || raw[j] != 0 || raw[j + 1] != 0) rows++;
+                    }
+                    if (rows >= 5) res.Marks[i] = raw[i];
+                }
 
             // 3. Candidate lines.
             res.Candidates = FindCandidates(res.Marks);
@@ -238,7 +258,7 @@ namespace SecondSeat.Vision
             foreach (var p in peaks)
             {
                 bool near = false;
-                foreach (var c in chosen) if (Math.Abs(c - p.X) < 8) { near = true; break; }
+                foreach (var c in chosen) if (Math.Abs(c - p.X) < 5) { near = true; break; }
                 if (!near) chosen.Add(p.X);
                 if (chosen.Count >= 8) break;
             }
@@ -250,7 +270,33 @@ namespace SecondSeat.Vision
                 if (cand != null) list.Add(cand);
             }
             list.Sort((a, b) => a.X0.CompareTo(b.X0));
-            return list;
+            // Two starts that ended up on the same stripe: keep one.
+            for (int i = list.Count - 1; i > 0; i--)
+                if (Math.Abs(list[i].X0 - list[i - 1].X0) < 2.5) list.RemoveAt(list[i].Hits > list[i - 1].Hits ? i - 1 : i);
+
+            // Double lines: two parallel stripes close together are one lane edge. Keep the
+            // stripe nearest the truck (the inner edge of the lane).
+            var merged = new List<Candidate>();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var c = list[i];
+                if (i + 1 < list.Count)
+                {
+                    var n = list[i + 1];
+                    double gap0 = n.X0 - c.X0, gapMid = n.Fit.X(H * 0.5) - c.Fit.X(H * 0.5);
+                    if (gap0 < 14 && Math.Abs(gapMid - gap0) < 5)
+                    {
+                        var keep = (c.X0 + n.X0) / 2 < TruckX ? n : c;   // left of truck: the right one; right of truck: the left one
+                        keep.Double = true;
+                        keep.Hits = Math.Max(c.Hits, n.Hits);
+                        merged.Add(keep);
+                        i++;
+                        continue;
+                    }
+                }
+                merged.Add(c);
+            }
+            return merged;
         }
 
         /// <summary>Follow one line upward with narrow windows that lock onto the strongest stripe.</summary>
@@ -263,8 +309,9 @@ namespace SecondSeat.Vision
             {
                 int yTop = H - (win + 1) * WinH, yBot = H - win * WinH;
                 int x0 = (int)Math.Max(1, cx - WinHalf), x1 = (int)Math.Min(W - 2, cx + WinHalf);
-                // Strongest column (with neighbours) inside the window.
-                int bestU = -1, bestCount = 0;
+                // Strongest column (with neighbours) inside the window, but stay on our own stripe
+                // when a neighbour (the other half of a double line) is only about as strong.
+                int bestU = -1, bestCount = 0, nearU = -1, nearCount = 0;
                 for (int u = x0; u <= x1; u++)
                 {
                     int c = 0;
@@ -272,7 +319,9 @@ namespace SecondSeat.Vision
                         for (int du = -1; du <= 1; du++)
                             if (marks[v * W + u + du] != 0) c++;
                     if (c > bestCount) { bestCount = c; bestU = u; }
+                    if (Math.Abs(u - cx) <= 3 && c > nearCount) { nearCount = c; nearU = u; }
                 }
+                if (nearU >= 0 && nearCount >= bestCount * 0.7) { bestU = nearU; bestCount = nearCount; }
                 if (bestCount >= 3)
                 {
                     hits++;
@@ -284,7 +333,7 @@ namespace SecondSeat.Vision
                             xs.Add(u); ys.Add(H - 1 - v); total++;
                             if (m == 128) yellow++;
                         }
-                    step = Math.Clamp(bestU - cx, -4, 4);
+                    step = Math.Clamp(bestU - cx, -3, 3);   // lane lines run nearly straight up; a road turning off sideways escapes
                     cx = bestU;
                 }
                 else cx += step;   // carry on through gaps (dashed lines)
@@ -332,8 +381,9 @@ namespace SecondSeat.Vision
                 res.LeftHits = bestA.Hits; res.RightHits = bestB.Hits;
                 res.WidthPx = bestW;
                 _widthPx = Math.Clamp(_widthPx * 0.95 + bestW * 0.05, LanePx * 0.75, LanePx * 1.3);
-                conf = (bestA.Hits + bestB.Hits) / (2.0 * NWin) * (1 - Math.Abs(bestW - expW) / expW);
-                res.Status = "Both lines";
+                conf = Math.Min(1, (bestA.Hits + bestB.Hits) / (2.0 * 9)) * (1 - Math.Abs(bestW - expW) / expW);
+                res.Status = bestA.Double || bestB.Double ? "Both lines (double line)" : "Both lines";
+                _lastBothUtc = _now;
             }
             else
             {
@@ -357,9 +407,19 @@ namespace SecondSeat.Vision
                     if (isLeft) { left = fit; right = other; res.LeftReal = true; res.LeftHits = one.Hits; }
                     else { right = fit; left = other; res.RightReal = true; res.RightHits = one.Hits; }
                     res.WidthPx = expW;
-                    conf = one.Hits / (double)NWin * 0.6;
+                    // Saw both lines a moment ago (a side road, a gap in the paint): trust the lane width.
+                    bool recent = (_now - _lastBothUtc).TotalSeconds < 2.5;
+                    conf = Math.Min(1, one.Hits / 8.0) * (recent ? 0.9 : 0.6);
                     res.Status = bestA != null ? "Road splits ahead (exit?): following the straight line"
                                                : isLeft ? "Left line only" : "Right line only";
+                }
+                else if (havePrev && (_now - _lastSeenUtc).TotalSeconds < 0.5)
+                {
+                    // Both lines gone for a moment (junction mouth, faded paint): hold the last lane briefly.
+                    left = _prevL; right = _prevR;
+                    res.WidthPx = expW;
+                    conf = 0.5;
+                    res.Status = "Lines gone for a moment: holding the lane";
                 }
                 else
                 {
@@ -367,6 +427,7 @@ namespace SecondSeat.Vision
                     res.Status = mean < 25 ? "Too dark to see the lines" : "Can't find your lane's lines";
                 }
             }
+            if (res.LeftReal || res.RightReal) _lastSeenUtc = _now;
 
             if (left.Valid && right.Valid)
             {
