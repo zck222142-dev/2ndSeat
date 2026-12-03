@@ -69,6 +69,11 @@ namespace SecondSeat.Vision
         // Hills: the far calibration points are moved up/down the picture (pitch) so the lane keeps
         // its width far ahead. Learned slowly from pictures where both lines are clear.
         private double _pitchOffset, _appliedPitch;   // picture pixels
+        // "Home" pitch: where the camera sits on flat road (learned slowly from clean straight lanes).
+        // Hills move the pitch away from home for a while; it always glides back when nothing backs it up.
+        private double _homePitch;
+        private DateTime _lastLearnUtc = DateTime.MinValue, _lastFrameUtc = DateTime.MinValue;
+        private DateTime? _splitSinceUtc;
         private double[] _h;                          // top-down -> picture, as currently built
         private int _frameW, _frameH;
 
@@ -101,7 +106,7 @@ namespace SecondSeat.Vision
             _quad = quad != null && quad.Length == 8 ? (float[])quad.Clone() : null;
             _srcIndex = null;
             _prevL = default; _prevR = default; _conf = 0; _widthPx = LanePx;
-            _pitchOffset = 0; _appliedPitch = 0;
+            _pitchOffset = 0; _appliedPitch = 0; _homePitch = 0; _splitSinceUtc = null;
         }
 
         // ------------------------------------------------------------------ 1. top-down warp
@@ -472,10 +477,21 @@ namespace SecondSeat.Vision
                      * Math.Clamp(1 - bestParallel * 1.5, 0.4, 1);
                 res.Status = bestA.Double || bestB.Double ? "Both lines (double line)" : "Both lines";
                 _lastBothUtc = _now;
-                if (bestA.Hits >= 6 && bestB.Hits >= 6) LearnPitch(left, right);
+                if (bestA.Hits >= 6 && bestB.Hits >= 6) LearnPitch(left, right, bestA.Hits, bestB.Hits, bestParallel);
             }
             else
             {
+                // A pair that only fails because it opens (or closes) evenly on both sides is a hill,
+                // not an exit: an exit has one line running straight and the other bending away.
+                // Learn the hill from it so the lines come back parallel.
+                if (bestA != null && bestParallel <= 0.9 && bestA.Hits >= 6 && bestB.Hits >= 6)
+                {
+                    double cB = havePrev ? (_prevL.B + _prevR.B) / 2 : (bestA.Fit.B + bestB.Fit.B) / 2;
+                    double da = bestA.Fit.B - cB, db = bestB.Fit.B - cB;
+                    if (da * db < 0 && Math.Min(Math.Abs(da), Math.Abs(db)) >= 0.4 * Math.Max(Math.Abs(da), Math.Abs(db)))
+                        LearnPitch(bestA.Fit, bestB.Fit, bestA.Hits, bestB.Hits, 1);
+                }
+
                 // One trustworthy line: the one that carries on from last picture (or, at a split,
                 // the one that runs straight), then fill in the other from the lane width.
                 Candidate one = null; bool isLeft = true; double oneScore = double.MaxValue;
@@ -517,6 +533,7 @@ namespace SecondSeat.Vision
                 }
             }
             if (res.LeftReal || res.RightReal) _lastSeenUtc = _now;
+            SettlePitch(res.Status != null && res.Status.StartsWith("Road splits"));
 
             // The map's idea of the road's shape (curves) is a strong check: vision picking the
             // wrong lines usually bends the wrong way.
@@ -566,17 +583,42 @@ namespace SecondSeat.Vision
         /// Hills: find the picture row where the lane is as wide as at calibration's far row and move
         /// the far calibration points there (slowly). Straight-ahead x stays, so curves still show.
         /// </summary>
-        private void LearnPitch(LineFit left, LineFit right)
+        private void LearnPitch(LineFit left, LineFit right, int hitsL, int hitsR, double parallel)
         {
             if (_h == null || _quad == null) return;
+            // Tight curves make the straight-line picture fit lie about the width: skip them.
+            if (Math.Abs(left.A) * H * H > 15 || Math.Abs(right.A) * H * H > 15) return;
             // Both lines back in picture coordinates, then a straight line x = a·y + b for each.
             var (aL, bL) = PictureLine(left);
             var (aR, bR) = PictureLine(right);
             if (Math.Abs(aR - aL) < 1e-6) return;
             double yFar = _quad[5] * _frameH, wFar = (_quad[6] - _quad[4]) * _frameW;
             double y = (wFar - (bR - bL)) / (aR - aL);
-            double target = Math.Clamp(y - yFar, -0.08 * _frameH, 0.08 * _frameH);
+            double lim = 0.035 * _frameH;   // real hills stay well inside this
+            double target = Math.Clamp(y - yFar, _homePitch - lim, _homePitch + lim);
             _pitchOffset = _pitchOffset * 0.85 + target * 0.15;
+            _lastLearnUtc = _now;
+            if (parallel < 0.15 && hitsL >= 8 && hitsR >= 8)
+                _homePitch = Math.Clamp(_homePitch * 0.98 + _pitchOffset * 0.02, -0.04 * _frameH, 0.04 * _frameH);
+        }
+
+        /// <summary>
+        /// Keeps the hill guess honest. Without fresh proof it glides back to home (about a second),
+        /// and if the "road splits" look lasts over 1.5 s it snaps home: a wrong pitch makes every
+        /// pair of lines look like they open up, which used to lock vision in "Road splits" for minutes.
+        /// </summary>
+        private void SettlePitch(bool splitLook)
+        {
+            double dt = _lastFrameUtc == DateTime.MinValue ? 0 : Math.Clamp((_now - _lastFrameUtc).TotalSeconds, 0, 0.5);
+            _lastFrameUtc = _now;
+            if ((_now - _lastLearnUtc).TotalSeconds > 0.6)
+                _pitchOffset += (_homePitch - _pitchOffset) * Math.Min(1, dt / 1.0);
+            if (splitLook) _splitSinceUtc ??= _now; else _splitSinceUtc = null;
+            if (_splitSinceUtc.HasValue && (_now - _splitSinceUtc.Value).TotalSeconds > 1.5)
+            {
+                _pitchOffset = _homePitch;
+                _splitSinceUtc = _now;
+            }
         }
 
         private (double A, double B) PictureLine(LineFit f)
@@ -604,7 +646,7 @@ namespace SecondSeat.Vision
 
         private void Decay(LaneResult res)
         {
-            _pitchOffset *= 0.95;
+            _pitchOffset += (_homePitch - _pitchOffset) * 0.05;
             _conf *= 0.5;
             res.Confidence = _conf;
             _prevL = default; _prevR = default;

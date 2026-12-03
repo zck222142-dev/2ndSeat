@@ -81,12 +81,13 @@ namespace SecondSeat.Brains
         private int _lastCamKey;
         private bool _verifying = true;                // start out unproven (could be in any camera)
         private DateTime _verifySince = DateTime.UtcNow;
-        private int _healthy;
+        private int _healthy, _linesSeen;
+        private bool _afterCut;                         // false = just started, true = the picture jumped
         private double _goodCentre = double.NaN, _goodWidth = double.NaN, _lastCentre = double.NaN;
 
         private void OnPictureCut()
         {
-            if (!_verifying) { _verifying = true; _verifySince = DateTime.UtcNow; _healthy = 0; }
+            if (!_verifying) { _verifying = true; _verifySince = DateTime.UtcNow; _healthy = 0; _linesSeen = 0; _afterCut = true; }
         }
 
         /// <summary>
@@ -123,9 +124,16 @@ namespace SecondSeat.Brains
                 if (both && lane.Confidence >= 0.6) { _goodCentre = centre; _goodWidth = width; }
                 return null;
             }
-            return (DateTime.UtcNow - _verifySince).TotalSeconds < 3
-                ? "Checking the camera view..."
-                : "This doesn't look like your driving camera (or there are no clear lanes): switch back to the camera you set vision up with";
+            // Say what's actually going on. Parking lots, towns and yards often just have no lane lines;
+            // only blame the camera when the picture jumped and lines are there but don't add up.
+            if (lane.LeftReal || lane.RightReal) _linesSeen++; else _linesSeen = Math.Max(0, _linesSeen - 1);
+            bool someLines = _linesSeen >= 3;
+            if (!_afterCut)
+                return someLines ? "Getting a steady look at your lane..." : "No clear lane lines in view yet: vision will take over on a marked road";
+            if ((DateTime.UtcNow - _verifySince).TotalSeconds < 3) return "Camera changed? Checking the view...";
+            return someLines
+                ? "This doesn't look like your driving camera: switch back to the camera you set vision up with"
+                : "Camera changed and no clear lane lines in view: if you switched cameras, switch back to your driving camera";
         }
 
         /// <summary>32×18 grey thumbnail of the whole picture.</summary>
