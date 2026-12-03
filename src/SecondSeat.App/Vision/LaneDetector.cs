@@ -78,6 +78,9 @@ namespace SecondSeat.Vision
 
         public bool Calibrated => _quad != null;
 
+        /// <summary>Hill adjustment currently applied (picture pixels), for recordings.</summary>
+        public double PitchOffset => _pitchOffset;
+
         /// <summary>Top-down → picture map as currently built (null until the first picture).</summary>
         internal double[] CurrentHomography => _h;
 
@@ -203,6 +206,10 @@ namespace SecondSeat.Vision
             var seeds = new List<int> { LaneLeftX, LaneRightX };
             if (_prevL.Valid && _prevR.Valid) { seeds.Add((int)Math.Round(_prevL.X(0))); seeds.Add((int)Math.Round(_prevR.X(0))); }
             res.Candidates = FindCandidates(res.Marks, seeds);
+            // Lane lines run along the road. Steep diagonals are gore-area hatching, crossings,
+            // shadows: drop lines leaning far more than our lane does (or the map expects).
+            double expB = MapShape.Valid ? MapShape.B : _prevL.Valid && _prevR.Valid ? (_prevL.B + _prevR.B) / 2 : 0;
+            res.Candidates.RemoveAll(c => Math.Abs(c.Fit.B - expB) > 0.3);
 
             // 4. Pick our lane.
             Choose(res, mean);

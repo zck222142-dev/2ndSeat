@@ -93,6 +93,10 @@ namespace SecondSeat.Core
         public double VisionNear { get; set; } = 6;
         public double VisionFar { get; set; } = 30;
 
+        /// <summary>What the bottom of your calibrated camera view looks like (hood, gauges), to notice
+        /// when you switch to another camera. Taken automatically.</summary>
+        public float[] VisionViewRef { get; set; }
+
         /// <summary>Lane width, metres (ATS lanes are about 3.7 m).</summary>
         public double LaneWidth { get; set; } = 3.7;
 

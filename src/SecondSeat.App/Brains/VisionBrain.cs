@@ -40,6 +40,10 @@ namespace SecondSeat.Brains
         public bool Hazard { get; init; }
         public string HazardKind { get; init; }
 
+        /// <summary>How well the picture matches the calibrated camera view (1 = same), and the hill adjustment.</summary>
+        public double ViewMatch { get; init; } = 1;
+        public double PitchOffset { get; init; }
+
         /// <summary>The detector's raw result (top-down picture, lines), for the window.</summary>
         public LaneResult Lane { get; init; }
 
@@ -69,6 +73,17 @@ namespace SecondSeat.Brains
         private readonly LaneDetector _detector = new LaneDetector();
         private readonly SceneAnalyzer _scene = new SceneAnalyzer();
         private SceneLayout _lastScene;
+        private double _viewMatch = 1;
+        private int _goodFrames;
+
+        /// <summary>Remember the current picture as "my driving camera view" (called after calibration).</summary>
+        public void TakeViewReference()
+        {
+            var f = LastFrame;
+            if (f == null) return;
+            _settings.VisionViewRef = ViewCheck.Signature(f, _settings.VisionQuad);
+            _viewMatch = 1;
+        }
         private int _frameCount;
 
         /// <summary>Pictures between second looks.</summary>
@@ -155,8 +170,41 @@ namespace SecondSeat.Brains
             lock (_frameTimes) _frameTimes.Enqueue(DateTime.UtcNow);
 
             var truck = _truck();
+
+            // Menus / pause: nothing to drive on.
+            if (truck != null && truck.Paused)
+            {
+                _latest = new VisionReport { CapturedUtc = f.CapturedUtc, Confidence = 0, Status = "Game paused or in a menu" };
+                try { FrameProcessed?.Invoke(f, _latest); } catch { }
+                return;
+            }
+
+            // Still the camera view you set up? (Cab interior / chase camera / map screen = no.)
+            var sig = ViewCheck.Signature(f, _settings.VisionQuad);
+            double match = 1;
+            if (_settings.VisionViewRef != null) match = ViewCheck.Match(sig, _settings.VisionViewRef);
+            _viewMatch = _viewMatch * 0.7 + match * 0.3;
+            if (_settings.VisionViewRef != null && _viewMatch < ViewCheck.MatchNeeded)
+            {
+                _latest = new VisionReport
+                {
+                    CapturedUtc = f.CapturedUtc, Confidence = 0, ViewMatch = _viewMatch,
+                    Status = "Camera view doesn't match your setup: switch back to the camera you showed vision your lane with",
+                };
+                try { FrameProcessed?.Invoke(f, _latest); } catch { }
+                return;
+            }
+
             _detector.MapShape = MapShapeFor(truck, _map());
             var lane = _detector.Process(f);
+
+            // No reference yet (set up before this version): take one after a few seconds of
+            // clearly seeing the lane, assuming that's the calibrated view.
+            if (_settings.VisionViewRef == null && sig != null)
+            {
+                _goodFrames = lane.Confidence > 0.8 ? _goodFrames + 1 : 0;
+                if (_goodFrames > 3 * Math.Max(5, _settings.VisionFps)) { _settings.VisionViewRef = sig; _settings.Save(); _goodFrames = 0; }
+            }
 
             // Second look: every few pictures, read the whole road layout without assuming where
             // our lane is, compare with the map, and correct the fast tracker if it's wandered off.
@@ -201,6 +249,8 @@ namespace SecondSeat.Brains
                 SeeDistance = see,
                 Lane = lane,
                 Scene = _lastScene,
+                ViewMatch = _viewMatch,
+                PitchOffset = _detector.PitchOffset,
             };
             _processMs = _processMs * 0.8 + sw.Elapsed.TotalMilliseconds * 0.2;
             try { FrameProcessed?.Invoke(f, _latest); } catch (Exception ex) { Log.Write("Frame listener: " + ex.Message); }

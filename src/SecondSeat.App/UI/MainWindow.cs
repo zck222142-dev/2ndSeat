@@ -200,6 +200,7 @@ namespace SecondSeat.UI
             if (win.ShowDialog() == true && win.Quad != null)
             {
                 _settings.VisionQuad = win.Quad;   // a new array: vision picks it up within a second
+                _engine.Vision.TakeViewReference(); // this is the camera view to drive with
                 // The far edge's distance follows from how much narrower the lane looks there.
                 if (win.WidthRatio > 1.2) _settings.VisionFar = Math.Clamp(_settings.VisionNear * win.WidthRatio, 12, 80);
                 _settings.Save();
