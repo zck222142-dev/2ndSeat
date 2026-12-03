@@ -75,7 +75,8 @@ namespace SecondSeat.Vision
         // Hills move the pitch away from home for a while; it always glides back when nothing backs it up.
         private double _homePitch;
         private DateTime _lastLearnUtc = DateTime.MinValue, _lastFrameUtc = DateTime.MinValue;
-        private DateTime? _splitSinceUtc;
+        private DateTime? _splitSinceUtc, _coneSinceUtc;
+        private DateTime _coneWarnUntilUtc = DateTime.MinValue;
         private double[] _h;                          // top-down -> picture, as currently built
         private int _frameW, _frameH;
 
@@ -186,6 +187,7 @@ namespace SecondSeat.Vision
             var g = res.TopDown;
             var yel = new byte[W * H];
             var obj = new byte[W * H];   // 1 = cone orange, 2 = red (fire truck, tail lights): never paint
+            var rgb = new int[W * H];    // top-down colour, for the cone check
             var px = f.Bgra;
             long sum = 0; int valid = 0, laneValid = 0, laneTotal = 0;
             for (int i = 0; i < W * H; i++)
@@ -200,6 +202,7 @@ namespace SecondSeat.Vision
                 g[i] = (byte)grey;
                 yel[i] = Yellowness(r, gr, b);
                 obj[i] = NotPaintColour(r, gr, b);
+                rgb[i] = (r << 16) | (gr << 8) | b;
                 sum += grey; valid++;
                 if (inLane) laneValid++;
             }
@@ -222,7 +225,7 @@ namespace SecondSeat.Vision
 
             // 4. Pick our lane.
             Choose(res, mean);
-            CheckCones(res, obj);
+            CheckCones(res, rgb);
             return res;
         }
 
@@ -274,21 +277,73 @@ namespace SecondSeat.Vision
         /// <summary>
         /// Cones inside our lane (not on its lines) in the near half: lane closed ahead. Vision
         /// stops claiming it's fine, so the arbiter hands the wheel back.
+        ///  - Colours are first balanced against the road's own colour, so streetlights, warm
+        ///    headlights and lit forecourts (which turn the whole road orange) don't look like cones.
+        ///  - Only narrow, upright blobs count: a cone stretches into a thin streak in the top-down
+        ///    picture; lit pavement and car bodies are wide.
+        ///  - Must last 0.15 s (no one-picture blips), and the warning holds for a second.
         /// </summary>
-        private void CheckCones(LaneResult res, byte[] obj)
+        private void CheckCones(LaneResult res, int[] rgb)
         {
-            if (!res.Left.Valid || !res.Right.Valid) return;
+            if (!res.Left.Valid || !res.Right.Valid) { _coneSinceUtc = null; return; }
+            // Road colour: average of our lane's middle (bright glare left out).
+            long sr = 0, sg = 0, sb = 0; int cnt = 0;
+            for (int v = H / 3; v < H; v += 2)
+                for (int u = LaneLeftX + 10; u <= LaneRightX - 10; u += 2)
+                {
+                    int c = rgb[v * W + u]; int r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
+                    if (c == 0 || r > 235) continue;
+                    sr += r; sg += g; sb += b; cnt++;
+                }
+            if (cnt < 50) { _coneSinceUtc = null; return; }
+            double rr = Math.Max(20, (double)sr / cnt), rg = Math.Max(20, (double)sg / cnt), rb = Math.Max(20, (double)sb / cnt);
+            double avg = (rr + rg + rb) / 3, kr = avg / rr, kg = avg / rg, kb = avg / rb;
+
+            // Cone-coloured pixels anywhere in the near half.
+            int y0 = H / 2;   // rows 0..y0 from the bottom
+            var mask = new bool[W * H];
+            for (int v = H - 1 - y0; v < H; v++)
+                for (int u = 0; u < W; u++)
+                {
+                    int c = rgb[v * W + u]; int r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
+                    if (r <= 100 || r - g <= 40) continue;
+                    double rn = r * kr;
+                    if (g * kg < rn * 0.62 && b * kb < rn * 0.65) mask[v * W + u] = true;
+                }
+
+            // Keep narrow upright blobs only, and count their pixels inside our lane.
             int n = 0;
-            for (int y = 0; y < H / 2; y++)
+            var seen = new bool[W * H];
+            var stack = new Stack<int>(); var blob = new List<int>();
+            for (int i = 0; i < W * H; i++)
             {
-                int v = H - 1 - y;
-                double l = res.Left.X(y), r = res.Right.X(y), m = (r - l) * 0.2;
-                int u0 = (int)Math.Ceiling(l + m), u1 = (int)Math.Floor(r - m);
-                for (int u = Math.Max(0, u0); u <= Math.Min(W - 1, u1); u++)
-                    if (obj[v * W + u] == 1) n++;
+                if (!mask[i] || seen[i]) continue;
+                blob.Clear(); stack.Push(i); seen[i] = true;
+                int uMin = W, uMax = -1, vMin = H, vMax = -1;
+                while (stack.Count > 0)
+                {
+                    int k = stack.Pop(); blob.Add(k);
+                    int u = k % W, v = k / W;
+                    if (u < uMin) uMin = u; if (u > uMax) uMax = u; if (v < vMin) vMin = v; if (v > vMax) vMax = v;
+                    if (u > 0 && mask[k - 1] && !seen[k - 1]) { seen[k - 1] = true; stack.Push(k - 1); }
+                    if (u < W - 1 && mask[k + 1] && !seen[k + 1]) { seen[k + 1] = true; stack.Push(k + 1); }
+                    if (v > 0 && mask[k - W] && !seen[k - W]) { seen[k - W] = true; stack.Push(k - W); }
+                    if (v < H - 1 && mask[k + W] && !seen[k + W]) { seen[k + W] = true; stack.Push(k + W); }
+                }
+                int bw = uMax - uMin + 1, bh = vMax - vMin + 1;
+                if (bw > 8 || blob.Count < 4 || bh < bw) continue;
+                foreach (int k in blob)
+                {
+                    int u = k % W, y = H - 1 - k / W;
+                    double l = res.Left.X(y), r = res.Right.X(y), m = (r - l) * 0.2;
+                    if (u >= l + m && u <= r - m) n++;
+                }
             }
             res.ConePixels = n;
-            if (n >= 30)
+
+            if (n >= 20) _coneSinceUtc ??= _now; else _coneSinceUtc = null;
+            if (_coneSinceUtc.HasValue && (_now - _coneSinceUtc.Value).TotalSeconds >= 0.15) _coneWarnUntilUtc = _now.AddSeconds(1);
+            if (_now < _coneWarnUntilUtc)
             {
                 res.ConesInLane = true;
                 res.Confidence = Math.Min(res.Confidence, 0.4);
