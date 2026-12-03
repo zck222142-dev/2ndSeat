@@ -130,16 +130,21 @@ namespace SecondSeat.Vision
             // Grey top-down picture.
             var g = res.TopDown;
             var px = f.Bgra;
-            long sum = 0; int valid = 0;
+            long sum = 0; int valid = 0, laneValid = 0, laneTotal = 0;
             for (int i = 0; i < W * H; i++)
             {
+                int u = i % W;
+                bool inLane = u >= LaneLeftX - 10 && u <= LaneRightX + 10;
+                if (inLane) laneTotal++;
                 int s = _srcIndex[i];
-                if (s < 0) continue;
+                if (s < 0 || s + 2 >= px.Length) continue;
                 int grey = (px[s] * 29 + px[s + 1] * 150 + px[s + 2] * 77) >> 8;
                 g[i] = (byte)grey;
                 sum += grey; valid++;
+                if (inLane) laneValid++;
             }
-            if (valid < W * H / 2) { res.Status = "Calibration points are off the picture"; return res; }
+            // Only our own lane has to be in the picture; the sides may fall off the screen edges.
+            if (laneValid < laneTotal * 3 / 4) { res.Status = "Your lane is off the picture: show vision your lane again"; return res; }
             double mean = (double)sum / valid;
             if (mean < 2) { res.Status = "Picture is black: set the game to borderless or windowed"; Decay(res); return res; }
 
