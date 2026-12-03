@@ -50,6 +50,7 @@ namespace SecondSeat.Brains
         /// <summary>Confirmed behaviour still to check: does the game's input_brake include our own device's brake?</summary>
         public bool InputIncludesSeat = true;
 
+        private DateTime? _splitSinceUtc;
         private readonly PurePursuit _steer = new PurePursuit();
         private readonly SpeedController _speed = new SpeedController();
         private DriveCommand _last = DriveCommand.Coast;
@@ -107,6 +108,19 @@ namespace SecondSeat.Brains
             if ((now - vision.CapturedUtc).TotalMilliseconds > MaxVisionAgeMs) return Reset("Vision fell behind");
             if (vision.LanePath == null) return Reset("Vision can't see the lane: " + vision.Status);
             if (vision.Confidence < MinVisionConfidence) return Reset($"Vision isn't sure ({vision.Confidence:P0}): {vision.Status}");
+
+            // A split (exit, lane ending) means picking a lane, and that may mean moving over without
+            // checking traffic. Until 2S knows the route and the mirrors, that's the driver's call.
+            if (vision.Status != null && vision.Status.StartsWith("Road splits"))
+            {
+                _splitSinceUtc ??= now;
+                if ((now - _splitSinceUtc.Value).TotalSeconds >= 0.4)
+                {
+                    _splitSinceUtc = null;
+                    return Reset("Road splits ahead (exit or lane ending): you take this one");
+                }
+            }
+            else _splitSinceUtc = null;
 
             // 3. Steering along what vision sees, with the map's lean for curves.
             IReadOnlyList<PathPoint> path = vision.LanePath;

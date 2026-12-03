@@ -34,6 +34,7 @@ namespace SecondSeat.Vision
         public List<Candidate> Candidates = new List<Candidate>();
         public bool LeftReal, RightReal;   // false = filled in from the other line and the lane width
         public int ConePixels;             // orange (cone / barrel) pixels inside our lane, near half
+        public int FarConePixels;          // the same, further ahead (daylight only)
         public bool ConesInLane;
     }
 
@@ -75,9 +76,11 @@ namespace SecondSeat.Vision
         // Hills move the pitch away from home for a while; it always glides back when nothing backs it up.
         private double _homePitch;
         private DateTime _lastLearnUtc = DateTime.MinValue, _lastFrameUtc = DateTime.MinValue;
-        private DateTime? _splitSinceUtc, _coneSinceUtc;
+        private DateTime? _splitSinceUtc, _coneSinceUtc, _farConeSinceUtc;
         private DateTime _coneWarnUntilUtc = DateTime.MinValue;
         private double[] _h;                          // top-down -> picture, as currently built
+        private const int FarW = W / 2, FarRows = 240;  // far strip for cones (2 top-down units per pixel)
+        private int[] _farIndex;
         private int _frameW, _frameH;
 
         /// <summary>Shape the map expects for the lane centre in the top-down picture (A, B; C ignored),
@@ -136,6 +139,23 @@ namespace SecondSeat.Vision
                     map[v * W + u] = d > 0 && x >= 0 && y >= 0 && x < fw && y < fh ? y * _stride + x * 4 : -1;
                 }
             _srcIndex = map; _mapW = fw; _mapH = fh;
+
+            // Far strip, cones only: the same view carried on past the far edge, at half
+            // resolution (row 0 = farthest). Reaches about three times as far ahead.
+            var far = new int[FarW * FarRows];
+            for (int k = 0; k < FarRows; k++)
+            {
+                double v = -(FarRows - k) * 2.0;
+                for (int c = 0; c < FarW; c++)
+                {
+                    double u = c * 2.0;
+                    double d = h[6] * u + h[7] * v + 1;
+                    int x = (int)Math.Round((h[0] * u + h[1] * v + h[2]) / d);
+                    int y = (int)Math.Round((h[3] * u + h[4] * v + h[5]) / d);
+                    far[k * FarW + c] = d > 0 && x >= 0 && y >= 0 && x < fw && y < fh ? y * _stride + x * 4 : -1;
+                }
+            }
+            _farIndex = far;
         }
 
         /// <summary>3×3 perspective map (h8 = 1) taking from[i] to to[i], for 4 point pairs.</summary>
@@ -225,7 +245,7 @@ namespace SecondSeat.Vision
 
             // 4. Pick our lane.
             Choose(res, mean);
-            CheckCones(res, rgb);
+            CheckCones(res, rgb, f);
             return res;
         }
 
@@ -283,7 +303,7 @@ namespace SecondSeat.Vision
         ///    picture; lit pavement and car bodies are wide.
         ///  - Must last 0.15 s (no one-picture blips), and the warning holds for a second.
         /// </summary>
-        private void CheckCones(LaneResult res, int[] rgb)
+        private void CheckCones(LaneResult res, int[] rgb, CaptureFrame f)
         {
             if (!res.Left.Valid || !res.Right.Valid) { _coneSinceUtc = null; return; }
             // Road colour: average of our lane's middle (bright glare left out).
@@ -343,12 +363,85 @@ namespace SecondSeat.Vision
 
             if (n >= 20) _coneSinceUtc ??= _now; else _coneSinceUtc = null;
             if (_coneSinceUtc.HasValue && (_now - _coneSinceUtc.Value).TotalSeconds >= 0.15) _coneWarnUntilUtc = _now.AddSeconds(1);
+
+            // Further ahead (about 3-4 s at town speeds), daylight only: at night tail lights,
+            // emergency lights and streetlights far away look too much like cones.
+            int nf = Daylight(f) ? FarCones(res, f, kr, kg, kb) : 0;
+            res.FarConePixels = nf;
+            if (nf >= 40) _farConeSinceUtc ??= _now; else _farConeSinceUtc = null;
+            if (_farConeSinceUtc.HasValue && (_now - _farConeSinceUtc.Value).TotalSeconds >= 0.35) _coneWarnUntilUtc = _now.AddSeconds(1.5);
+
             if (_now < _coneWarnUntilUtc)
             {
                 res.ConesInLane = true;
                 res.Confidence = Math.Min(res.Confidence, 0.4);
-                res.Status += " · cones in your lane: take over";
+                res.Status += n >= 20 ? " · cones in your lane: take over" : " · cones ahead in your lane: take over";
             }
+        }
+
+        /// <summary>Bright sky in the top of the picture = daytime.</summary>
+        private static bool Daylight(CaptureFrame f)
+        {
+            long sum = 0; int cnt = 0;
+            for (int y = f.Height / 20; y < f.Height / 4; y += 8)
+                for (int x = f.Width / 5; x < f.Width * 4 / 5; x += 8)
+                {
+                    int i = y * f.Stride + x * 4;
+                    if (i + 2 >= f.Bgra.Length) continue;
+                    sum += (f.Bgra[i] * 29 + f.Bgra[i + 1] * 150 + f.Bgra[i + 2] * 77) >> 8; cnt++;
+                }
+            return cnt > 0 && sum / cnt > 80;
+        }
+
+        /// <summary>Cone pixels (narrow upright blobs) inside our lane, carried on straight past the far edge.</summary>
+        private int FarCones(LaneResult res, CaptureFrame f, double kr, double kg, double kb)
+        {
+            if (_farIndex == null) return 0;
+            var px = f.Bgra;
+            var mask = new bool[FarW * FarRows];
+            for (int i = 0; i < mask.Length; i++)
+            {
+                int s = _farIndex[i];
+                if (s < 0 || s + 2 >= px.Length) continue;
+                int b = px[s], g = px[s + 1], r = px[s + 2];
+                if (r <= 100 || r - g <= 40) continue;
+                double rn = r * kr, gn = g * kg;
+                if (gn < rn * 0.62 && gn > rn * 0.36 && b * kb < rn * 0.65) mask[i] = true;
+            }
+            // Lane edges, carried on in a straight line from the far edge of the near view.
+            double yb = H - 1;
+            double lx = res.Left.X(yb), ls = 2 * res.Left.A * yb + res.Left.B;
+            double rx = res.Right.X(yb), rs = 2 * res.Right.A * yb + res.Right.B;
+            int n = 0;
+            var seen = new bool[mask.Length];
+            var stack = new Stack<int>(); var blob = new List<int>();
+            for (int i = 0; i < mask.Length; i++)
+            {
+                if (!mask[i] || seen[i]) continue;
+                blob.Clear(); stack.Push(i); seen[i] = true;
+                int cMin = FarW, cMax = -1, kMin = FarRows, kMax = -1;
+                while (stack.Count > 0)
+                {
+                    int q = stack.Pop(); blob.Add(q);
+                    int c = q % FarW, k = q / FarW;
+                    if (c < cMin) cMin = c; if (c > cMax) cMax = c; if (k < kMin) kMin = k; if (k > kMax) kMax = k;
+                    if (c > 0 && mask[q - 1] && !seen[q - 1]) { seen[q - 1] = true; stack.Push(q - 1); }
+                    if (c < FarW - 1 && mask[q + 1] && !seen[q + 1]) { seen[q + 1] = true; stack.Push(q + 1); }
+                    if (k > 0 && mask[q - FarW] && !seen[q - FarW]) { seen[q - FarW] = true; stack.Push(q - FarW); }
+                    if (k < FarRows - 1 && mask[q + FarW] && !seen[q + FarW]) { seen[q + FarW] = true; stack.Push(q + FarW); }
+                }
+                int bw = cMax - cMin + 1, bh = kMax - kMin + 1;
+                if (bw > 5 || blob.Count < 3 || bh < bw) continue;
+                foreach (int q in blob)
+                {
+                    int c = q % FarW, k = q / FarW;
+                    double y = (H - 1) + (FarRows - k) * 2.0;   // top-down rows from the bottom
+                    double l = lx + ls * (y - yb), r = rx + rs * (y - yb), m = (r - l) * 0.2;
+                    double u = c * 2.0;
+                    if (u >= l + m && u <= r - m) n++;
+                }
+            }
+            return n;
         }
 
         /// <summary>
