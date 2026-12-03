@@ -77,6 +77,9 @@ namespace SecondSeat.Brains
             // 1. Player takeover.
             float playerBrake = InputIncludesSeat ? truck.InBrake - _last.Brake : truck.InBrake;
             if (playerBrake > 0.1f) return Reset("You pressed the brake");
+            // Pressing the throttle in full drive also takes over (you want to go faster / it's holding you back).
+            float playerThrottle = InputIncludesSeat ? truck.InThrottle - _last.Throttle : truck.InThrottle;
+            if (Mode == DriveMode.Full && playerThrottle > 0.15f) return Reset("You pressed the throttle");
 
             // Blinker on = you're changing lanes or turning: 2nd|Seat lets go of the wheel (lines
             // crossing under the truck won't make it hand back) and keeps the lane you're in after.

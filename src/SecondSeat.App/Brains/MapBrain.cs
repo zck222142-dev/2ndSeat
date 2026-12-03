@@ -67,6 +67,7 @@ namespace SecondSeat.Brains
         public const double LateralAccel = 1.6;       // m/s² that feels fine in a truck
         public const double ComfortDecel = 1.0;       // m/s² to slow for a curve
         public const double MaxLean = 0.3;            // metres towards the outside of big curves
+        public const double MinComfortSpeed = 11;     // m/s (~25 mph): the slowest the map's curve advice goes
         public const double RoadMatch = 12;           // metres: how far from a road's lanes still counts as "on it"
         private const double CellSize = 100;
 
@@ -439,7 +440,9 @@ namespace SecondSeat.Brains
                 if (vCurve < Math.Abs(truck.Speed) + 3)
                     note = $"curve in {tightestAt:0} m";
             }
-            return (allowed, note, lean);
+            // A kink in the map's path (junction guesses, odd road pieces) can look like a hairpin.
+            // The map only advises: never ask for less than a slow, safe crawl from curves alone.
+            return (Math.Max(allowed, MinComfortSpeed), note, lean);
         }
 
         private static List<PathPoint> Resample(List<PathPoint> pts, double step)
