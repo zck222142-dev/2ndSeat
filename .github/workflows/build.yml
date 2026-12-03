@@ -48,6 +48,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true   # HaulCore (shared map code) lives in the HaulDeck repo
 
       - uses: actions/setup-dotnet@v4
         with:

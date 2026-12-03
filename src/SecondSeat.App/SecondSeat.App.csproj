@@ -25,6 +25,11 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
 
+  <!-- Shared map code from HaulDeck (git submodule in external/HaulDeck). -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\external\HaulDeck\src\HaulCore\HaulCore.csproj" />
+  </ItemGroup>
+
   <!-- The game plugin DLL is built by the C++ job and dropped here before publishing. -->
   <ItemGroup Condition="Exists('Embedded\secondseat.dll')">
     <EmbeddedResource Include="Embedded\secondseat.dll" LogicalName="secondseat.dll" />

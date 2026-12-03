@@ -38,6 +38,9 @@ namespace SecondSeat.UI
         private TextBlock _updateCheckText;
         private StackPanel _bindList;
         private TextBlock _testOutput;
+        private TextBlock _mapStatus, _mapReadout, _mapNotes;
+        private Button _mapBuildBtn;
+        private LaneView _laneView;
         private Button _testBtn;
 
         // Key bind capture
@@ -99,6 +102,7 @@ namespace SecondSeat.UI
             page.Children.Add(_banners);
 
             page.Children.Add(BuildDriveCard());
+            page.Children.Add(BuildMapCard());
             page.Children.Add(BuildTuningCard());
             page.Children.Add(BuildLiveCard());
             page.Children.Add(BuildBindsCard());
@@ -122,6 +126,26 @@ namespace SecondSeat.UI
             _modeCard = Ui.Card(Ui.Stack(_modeText, _modeDetail, Ui.Row(_laneBtn, _fullBtn, stop)));
             _modeCard.BorderThickness = new Thickness(2);
             return _modeCard;
+        }
+
+        private UIElement BuildMapCard()
+        {
+            _mapStatus = Ui.Body("Map: checking...", Ui.Text);
+            _mapBuildBtn = Ui.Secondary("Build map", async () =>
+            {
+                _mapBuildBtn.IsEnabled = false;
+                var error = await _engine.BuildMapAsync();
+                if (error != null) MessageBox.Show(error, "2nd|Seat", MessageBoxButton.OK, MessageBoxImage.Warning);
+                _mapBuildBtn.IsEnabled = true;
+            });
+            _mapBuildBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            _laneView = new LaneView { Margin = new Thickness(0, 12, 0, 8) };
+            _mapReadout = new TextBlock { Foreground = Ui.Muted, FontSize = 13, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap };
+            _mapNotes = new TextBlock { Foreground = Ui.Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), Opacity = 0.7 };
+            return Ui.Card(Ui.Stack(
+                Heading("What the map sees"),
+                Ui.Body("Built once from your own game files (takes a few minutes). Drive normally and check the teal line sits in your lane."),
+                _mapStatus, _mapBuildBtn, _laneView, _mapReadout, _mapNotes));
         }
 
         private UIElement BuildTuningCard()
@@ -447,6 +471,34 @@ namespace SecondSeat.UI
                   (t.Paused ? "\n(game paused)" : "");
 
             RefreshTuning();   // units follow the game
+            RefreshMap(s);
+        }
+
+        private void RefreshMap(EngineStatus s)
+        {
+            _mapStatus.Text = "Map: " + s.MapState + (s.MapStale ? "  (the game was updated: build again)" : "");
+            _mapBuildBtn.Content = s.MapState.StartsWith("ready") ? "Build again" : "Build map";
+            _mapBuildBtn.IsEnabled = !s.MapBuilding;
+            _mapNotes.Text = string.IsNullOrEmpty(s.MapNotes) ? "" : "Build notes: " + s.MapNotes;
+
+            var t = s.Truck;
+            var roads = t != null && _engine.Map.Loaded ? _engine.Map.Nearby(t.X, t.Z, 200) : null;
+            _laneView.Update(t, s.Horizon, roads);
+
+            var h = s.Horizon;
+            var r = h?.Readout;
+            if (t == null || h == null) { _mapReadout.Text = ""; return; }
+            if (r == null || !r.OnRoad) { _mapReadout.Text = h.Notes is { Count: > 0 } ? h.Notes[0] : ""; return; }
+            var side = r.Offset > 0.05 ? "left" : r.Offset < -0.05 ? "right" : "";
+            _mapReadout.Text =
+                $"Lane       {r.Lane} of {r.LaneCount} (counted from the middle)\n" +
+                $"Position   {Math.Abs(r.Offset):0.0} m {side} of lane centre\n" +
+                $"Road type  {r.LookName}{(r.LookFromGame ? "" : " (guessed)")}, lanes {r.LaneWidth:0.0} m\n" +
+                $"Ahead      {r.PathLength:0} m of lane" +
+                (r.JunctionIn is double j ? $", junction in {j:0} m" : "") +
+                (r.JunctionsCrossed > 0 ? $", {r.JunctionsCrossed} junction(s) crossed" : "") + "\n" +
+                $"Curves     comfortable at {FormatSpeed(h.ComfortSpeed)}" +
+                (h.Notes is { Count: > 0 } ? "\n" + string.Join(" · ", h.Notes) : "");
         }
 
         private static string WhyText(EngineStatus s) =>

@@ -12,6 +12,11 @@ namespace SecondSeat
         [STAThread]
         public static int Main()
         {
+            // Shared map code (HaulCore) writes into 2nd|Seat's own folders and log.
+            HaulCore.CoreConfig.AppFolderName = "2ndSeat";
+            HaulCore.CoreConfig.UserAgent = "2ndSeat/" + AppInfo.Version.ToString(3);
+            HaulCore.CoreConfig.Log = Log.Write;
+
             // Only one 2nd|Seat per PC: two would fight over the wheel.
             _singleInstance = new Mutex(true, @"Local\2ndSeat.SingleInstance", out bool isNew);
             if (!isNew)

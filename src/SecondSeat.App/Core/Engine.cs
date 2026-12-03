@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using SecondSeat.Brains;
 using SecondSeat.Net;
 using SecondSeat.Services;
+using HaulCore.Map;
 
 namespace SecondSeat.Core
 {
@@ -21,6 +22,11 @@ namespace SecondSeat.Core
         public double TargetSpeed { get; init; }
         public bool TestRunning { get; init; }
         public bool Starting { get; init; }   // bringing the game to the front before engaging
+        public Horizon Horizon { get; init; } // what the map brain sees right now
+        public string MapState { get; init; } // "ready", "loading", "not built", "building 40%: ..."
+        public bool MapBuilding { get; init; }
+        public bool MapStale { get; init; }    // game files changed since the map was built
+        public string MapNotes { get; init; }
     }
 
     /// <summary>
@@ -37,6 +43,11 @@ namespace SecondSeat.Core
 
         private readonly PluginLink _link = new PluginLink();
         private readonly MapBrain _map = new MapBrain();
+        public MapBrain Map => _map;
+        private Horizon _horizon;
+        private volatile string _mapState = "not built";
+        private volatile bool _mapBuilding, _mapLoading, _mapStale;
+        private string _mapTriedGame;
         private readonly IVisionBrain _vision = new VisionBrain();
         private readonly Arbiter _arbiter = new Arbiter();
         private readonly Settings _settings;
@@ -83,6 +94,11 @@ namespace SecondSeat.Core
                         TargetSpeed = _targetSpeed,
                         TestRunning = _testRunning,
                         Starting = _starting,
+                        Horizon = _horizon,
+                        MapState = _mapState,
+                        MapBuilding = _mapBuilding,
+                        MapStale = _mapStale,
+                        MapNotes = _map.BuildNotes,
                     };
             }
         }
@@ -165,7 +181,11 @@ namespace SecondSeat.Core
                         _arbiter.TimeGapSeconds = _settings.TimeGap;
 
                         var truck = _link.Latest;
-                        var decision = _arbiter.Decide(truck, truck == null ? null : _map.Look(truck), _vision.Latest);
+                        if (truck != null) EnsureMapFor(truck.Game);
+                        _map.LockLane = _arbiter.Mode != DriveMode.Off;
+                        var horizon = truck == null ? null : _map.Look(truck);
+                        _horizon = horizon;
+                        var decision = _arbiter.Decide(truck, horizon, _vision.Latest);
 
                         // The plugin let go by itself (game window lost focus, menu, watchdog).
                         if (_arbiter.Mode != DriveMode.Off && truck != null && !truck.Engaged
@@ -196,6 +216,82 @@ namespace SecondSeat.Core
                 if (wait > TimeSpan.Zero) Thread.Sleep(wait);
                 else next = clock.Elapsed;   // fell behind: don't try to catch up
             }
+        }
+
+        // ------------------------------------------------------------------ map
+
+        private static GameInfo GameFor(string telemetryGame) => telemetryGame == "eut2" ? GameInstaller.Ets2 : GameInstaller.Ats;
+
+        /// <summary>Loads the road network for the game being played (once), in the background.</summary>
+        private void EnsureMapFor(string game)
+        {
+            if (string.IsNullOrEmpty(game) || _mapBuilding || _mapLoading) return;
+            if (_map.Loaded && _map.Game == game) return;
+            if (_mapTriedGame == game) return;   // tried already: not built yet
+            _mapTriedGame = game;
+            _mapLoading = true;
+            _mapState = "loading...";
+            Task.Run(() =>
+            {
+                try
+                {
+                    bool ok = _map.Load(game);
+                    _mapState = ok ? $"ready ({_map.RoadCount:N0} roads)" : "not built";
+                    CheckStale(game);
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("Map load: " + ex);
+                    _mapState = "couldn't load (see 2ndseat.log)";
+                }
+                finally { _mapLoading = false; }
+            });
+        }
+
+        private void CheckStale(string game)
+        {
+            try
+            {
+                var folder = GameInstaller.FindGameFolder(GameFor(game));
+                var id = RoadNet.ReadId(RoadNet.FileFor(game));
+                _mapStale = folder != null && id != null && id != FullMapBuilder.Fingerprint(folder);
+            }
+            catch { _mapStale = false; }
+        }
+
+        /// <summary>
+        /// Builds the lane map from the game's own files (SCS's own unpacking tool). Takes a few
+        /// minutes. Uses the game being played, or ATS if none is connected.
+        /// </summary>
+        public async Task<string> BuildMapAsync()
+        {
+            if (_mapBuilding) return "Already building.";
+            var game = _link.Latest?.Game ?? "ats";
+            var info = GameFor(game);
+            var folder = GameInstaller.FindGameFolder(info);
+            if (folder == null) return $"Couldn't find {info.Name} in Steam on this PC.";
+
+            Stop();
+            _mapBuilding = true;
+            _mapState = "building: starting...";
+            try
+            {
+                await Task.Run(() => FullMapBuilder.BuildAsync(folder, info.Id,
+                    p => _mapState = $"building {p.Fraction:P0}: {p.Text}",
+                    Log.Write, CancellationToken.None, withRoadNet: true));
+                _map.Unload();
+                _mapTriedGame = null;   // load the new one
+                _mapStale = false;
+                _mapState = "built, loading...";
+                return null;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Map build failed: " + ex);
+                _mapState = "build failed: " + ex.Message;
+                return "Map build failed: " + ex.Message;
+            }
+            finally { _mapBuilding = false; }
         }
 
         /// <summary>
