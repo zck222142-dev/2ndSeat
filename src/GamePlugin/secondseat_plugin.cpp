@@ -59,10 +59,15 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.2.0";
+constexpr const char* kPluginVersion = "0.3.0";
 constexpr unsigned short kBridgePort = 47811;
 constexpr int kWatchdogMs = 200;            // no command for this long -> hands off
 constexpr float kMaxSteerRatePerSec = 1.5f; // full lock to centre takes at least ~0.7 s
+// Relative steering (gamepads in ATS default to it): our axis is the wheel's turning SPEED,
+// and the game self-centres. We steer the wheel to the wanted position with a PI loop on the
+// game's own effective_steering.
+constexpr float kSteerKp = 6.0f;    // stable for a wide range of game steering speeds (simulated)
+constexpr float kSteerKi = 10.0f;
 
 using Clock = std::chrono::steady_clock;
 
@@ -112,6 +117,9 @@ struct Command {
     float target[kAxisCount] = {0, 0, 0};
     Clock::time_point lastDrive{};    // when the last "drive" arrived
     bool engaged = false;             // armed by "engage"; false = hands off, drive ignored
+    // From the app, read out of the player's controls.sii:
+    bool steerRelative = true;        // c_relatsteer: axis = wheel speed, not position
+    float steerSign = -1.0f;          // "- semantical.steering" in the steering mix = -1
 };
 std::mutex g_cmdLock;
 Command g_cmd;
@@ -122,6 +130,7 @@ std::atomic<bool> g_inputActive{true};        // false while the game ignores ou
 // Main thread only: what we last told the game, so we only send changes.
 float g_sent[kAxisCount] = {0, 0, 0};
 float g_out[kAxisCount] = {0, 0, 0};
+float g_steerI = 0;   // relative steering: integral of position error
 Clock::time_point g_lastFrame{};
 scs_input_event_t g_frameEvents[kAxisCount];
 scs_u32_t g_frameEventCount = 0, g_frameEventPos = 0;
@@ -184,6 +193,8 @@ void BuildFrameEvents() {
     }
 
     float target[kAxisCount] = {0, 0, 0};
+    bool engagedNow = false, relative = true;
+    float sign = -1.0f;
     {
         std::lock_guard<std::mutex> lock(g_cmdLock);
         const bool fresh = now - g_cmd.lastDrive < std::chrono::milliseconds(kWatchdogMs);
@@ -193,6 +204,14 @@ void BuildFrameEvents() {
         }
         if (g_cmd.engaged && !paused)
             for (scs_u32_t i = 0; i < kAxisCount; ++i) target[i] = g_cmd.target[i];
+        engagedNow = g_cmd.engaged && !paused;
+        relative = g_cmd.steerRelative;
+        sign = g_cmd.steerSign;
+    }
+    float eff;
+    {
+        std::lock_guard<std::mutex> lock(g_stateLock);
+        eff = g_state.effSteer;
     }
 
     // Steering moves at a limited rate; throttle and brake can drop instantly
@@ -204,6 +223,23 @@ void BuildFrameEvents() {
         if (i != kSteer && t < cur) cur = t;
         else cur += Clamp(t - cur, -maxStep, maxStep);
         g_out[i] = cur;
+
+        // What actually goes to the game. Steering: cur is where the wheel should be
+        // (positive = left, same units as effective_steering).
+        float send = cur;
+        if (i == kSteer) {
+            if (!engagedNow) {
+                g_steerI = 0;
+                send = 0;
+            } else if (relative) {
+                const float e = cur - eff;
+                g_steerI = Clamp(g_steerI + e * dt, -1.0f / kSteerKi, 1.0f / kSteerKi);
+                send = sign * Clamp(kSteerKp * e + kSteerKi * g_steerI, -1.0f, 1.0f);
+            } else {
+                send = sign * cur;
+            }
+            cur = send;
+        }
 
         if (std::fabs(cur - g_sent[i]) > 0.0005f || (cur == 0.0f && g_sent[i] != 0.0f)) {
             scs_input_event_t ev{};
@@ -320,6 +356,10 @@ void HandleLine(const std::string& line) {
         g_cmd.target[kThrottle] = Clamp(JsonFloat(line, "throttle", 0),  0.0f, 1.0f);
         g_cmd.target[kBrake]    = Clamp(JsonFloat(line, "brake", 0),     0.0f, 1.0f);
         g_cmd.lastDrive = Clock::now();
+    } else if (type == "config") {
+        g_cmd.steerRelative = JsonFloat(line, "steerRelative", 1) >= 0.5f;
+        const float sg = JsonFloat(line, "steerSign", -1);
+        g_cmd.steerSign = sg < 0 ? -1.0f : 1.0f;
     } else if (type == "release") {
         g_cmd.engaged = false;
     }

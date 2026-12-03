@@ -22,6 +22,7 @@ namespace SecondSeat.Net
         public event Action<string> Notice;          // watchdog trips, connect / disconnect
         public bool Connected => _writer != null;
         public TruckState Latest { get; private set; }
+        public string PluginVersion { get; private set; }   // from the plugin's hello
 
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly object _sendLock = new object();
@@ -79,6 +80,7 @@ namespace SecondSeat.Net
                     Notice?.Invoke("Game plugin let go of the wheel: commands stopped arriving in time.");
                     break;
                 case "hello":
+                    PluginVersion = doc.RootElement.TryGetProperty("version", out var pv) ? pv.GetString() : null;
                     Notice?.Invoke("Game plugin: " + line);
                     break;
             }
@@ -95,6 +97,11 @@ namespace SecondSeat.Net
 
         /// <summary>Arm the plugin. It only accepts this while the game window is in front.</summary>
         public void Engage() => Send("{\"type\":\"engage\"}");
+
+        /// <summary>How the player's controls want steering: relative (wheel speed) or absolute, and the sign.</summary>
+        public void Configure(bool steerRelative, float steerSign) =>
+            Send(string.Format(CultureInfo.InvariantCulture, "{{\"type\":\"config\",\"steerRelative\":{0},\"steerSign\":{1}}}",
+                steerRelative ? 1 : 0, steerSign < 0 ? -1 : 1));
 
         private void Send(string line)
         {

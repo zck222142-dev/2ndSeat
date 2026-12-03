@@ -144,6 +144,14 @@ namespace SecondSeat.Core
         private async Task<string> PrepareGameAsync()
         {
             if (!_link.Connected) return "The game isn't connected";
+            // Plugins before 0.3.0 can't steer relative-steering (gamepad) setups at all.
+            if (_link.PluginVersion != null && Version.TryParse(_link.PluginVersion, out var pv) && pv < new Version(0, 3, 0))
+                return "The game is still running the old 2nd|Seat game plugin: restart the game so the new one loads";
+            // Tell the plugin how this profile's controls expect steering (relative / absolute, sign).
+            var controls = Services.GameControls.Read(_link.Latest?.Game ?? "ats");
+            var problem = controls.Problem();
+            if (problem != null) return problem;
+            _link.Configure(controls.SteerRelative, controls.SteerSign);
             GameFocus.BringToFront();
             var end = DateTime.UtcNow.AddSeconds(2);
             while (DateTime.UtcNow < end)
