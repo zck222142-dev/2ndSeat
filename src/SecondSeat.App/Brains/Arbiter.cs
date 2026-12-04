@@ -82,26 +82,10 @@ namespace SecondSeat.Brains
             float playerThrottle = InputIncludesSeat ? truck.InThrottle - _last.Throttle : truck.InThrottle;
             if (Mode == DriveMode.Full && playerThrottle > 0.15f) return Reset("You pressed the throttle");
 
-            // Blinker on = you're changing lanes or turning: 2nd|Seat lets go of the wheel (lines
-            // crossing under the truck won't make it hand back) and keeps the lane you're in after.
-            if (truck.BlinkerLeft || truck.BlinkerRight)
-            {
-                why.Add("blinker on: you steer");
-                if (Mode == DriveMode.LaneAssist)
-                {
-                    _last = new DriveCommand(0, 0, 0);
-                    return new Decision { Command = _last, Why = why };
-                }
-                double hold = SetSpeed;
-                if (truck.SpeedLimit > 0) hold = Math.Min(hold, truck.SpeedLimit);
-                if (map?.Readout?.OnRoad == true) hold = Math.Min(hold, map.ComfortSpeed);
-                if (double.IsNaN(_smoothTarget)) _smoothTarget = Math.Max(truck.Speed, 0);
-                _smoothTarget = hold < _smoothTarget ? Math.Max(hold, _smoothTarget - ComfortSlowDown * dt) : Math.Min(hold, _smoothTarget + ComfortSpeedUp * dt);
-                hold = _smoothTarget;
-                var (th, br) = _speed.Update(truck.Speed, hold, dt);
-                _last = new DriveCommand(0, th, br);
-                return new Decision { Command = _last, TargetSpeed = hold, Why = why };
-            }
+            // Blinker: 2nd|Seat keeps holding your lane. To change lanes, steer: any stick or
+            // wheel input takes over. (It used to let go of the wheel silently with the blinker on,
+            // and a blinker left on meant nobody was steering.)
+            if (truck.BlinkerLeft || truck.BlinkerRight) why.Add("blinker on: holding the lane until you steer");
 
             // 2. Vision has to see the lane.
             if (vision == null) return Reset("Vision isn't running");

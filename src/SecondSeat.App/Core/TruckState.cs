@@ -31,6 +31,7 @@ namespace SecondSeat.Core
         public float InBrake { get; set; }
         public float InClutch { get; set; }
         public float EffSteer { get; set; }
+        public float SentSteer { get; set; }    // what the plugin actually fed the game's steering channel
         public float EffThrottle { get; set; }
         public float EffBrake { get; set; }
 

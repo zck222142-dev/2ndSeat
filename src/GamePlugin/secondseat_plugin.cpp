@@ -59,7 +59,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.0";
+constexpr const char* kPluginVersion = "0.3.1";
 constexpr unsigned short kBridgePort = 47811;
 constexpr int kWatchdogMs = 200;            // no command for this long -> hands off
 constexpr float kMaxSteerRatePerSec = 1.5f; // full lock to centre takes at least ~0.7 s
@@ -131,6 +131,7 @@ std::atomic<bool> g_inputActive{true};        // false while the game ignores ou
 float g_sent[kAxisCount] = {0, 0, 0};
 float g_out[kAxisCount] = {0, 0, 0};
 float g_steerI = 0;   // relative steering: integral of position error
+std::atomic<float> g_sentSteerReport{0.0f};   // what we actually feed the game, reported to the app
 Clock::time_point g_lastFrame{};
 scs_input_event_t g_frameEvents[kAxisCount];
 scs_u32_t g_frameEventCount = 0, g_frameEventPos = 0;
@@ -239,6 +240,7 @@ void BuildFrameEvents() {
                 send = sign * cur;
             }
             cur = send;
+            g_sentSteerReport = send;
         }
 
         if (std::fabs(cur - g_sent[i]) > 0.0005f || (cur == 0.0f && g_sent[i] != 0.0f)) {
@@ -294,13 +296,13 @@ std::string StateJson() {
         "\"speed\":%.3f,\"speedLimit\":%.2f,\"cruise\":%.2f,\"gear\":%d,"
         "\"inSteer\":%.4f,\"inThrottle\":%.3f,\"inBrake\":%.3f,\"inClutch\":%.3f,"
         "\"effSteer\":%.4f,\"effThrottle\":%.3f,\"effBrake\":%.3f,"
-        "\"parkingBrake\":%s,\"blinkerLeft\":%s,\"blinkerRight\":%s}",
+        "\"parkingBrake\":%s,\"blinkerLeft\":%s,\"blinkerRight\":%s,\"sentSteer\":%.4f}",
         gameId.c_str(), b(s.sdkActive), b(s.paused), b(engaged), b(inputActive),
         s.x, s.y, s.z, s.heading, s.pitch,
         s.speed, s.speedLimit, s.cruise, s.gear,
         s.inSteer, s.inThrottle, s.inBrake, s.inClutch,
         s.effSteer, s.effThrottle, s.effBrake,
-        b(s.parkingBrake), b(s.blinkerLeft), b(s.blinkerRight));
+        b(s.parkingBrake), b(s.blinkerLeft), b(s.blinkerRight), (double)g_sentSteerReport.load());
     return buf;
 }
 
