@@ -27,6 +27,7 @@ namespace SecondSeat.Control
         public double AngleSmoothing = 0.3;    // seconds: vision's lane angle is noisy
         public double OffsetSmoothing = 0.1;   // seconds
         public double MaxSteer = 0.5;          // never more than half lock from lane keeping
+        public double CurveSmoothing = 0.8;    // seconds
 
         private double _e, _h, _curv;
         private bool _have;
@@ -48,7 +49,7 @@ namespace SecondSeat.Control
         /// Returns steering -1..1, or null when there's no usable lane.
         /// </summary>
         public float? Steer(TruckState truck, IReadOnlyList<PathPoint> path, DateTime capturedUtc, int laneJumps,
-                            double wantedOffset, DateTime now)
+                            double wantedOffset, DateTime now, double wantedRate = 0, double wantedAccel = 0)
         {
             double v = Math.Max(5, Math.Abs(truck.Speed));
             double dt = _lastTick == DateTime.MinValue ? 0 : Math.Clamp((now - _lastTick).TotalSeconds, 0, 0.1);
@@ -84,7 +85,10 @@ namespace SecondSeat.Control
                         double ah = Math.Exp(-vdt / AngleSmoothing), ae = Math.Exp(-vdt / OffsetSmoothing);
                         _h = ah * _h + (1 - ah) * hVis;
                         _e = ae * _e + (1 - ae) * eVis;
-                        _curv = 0.8 * _curv + 0.2 * curv;
+                        // The lane's curve changes slowly on real roads: a ramp edge bending away for
+                        // a moment must not drag the truck with it.
+                        double ac = Math.Exp(-vdt / CurveSmoothing);
+                        _curv = ac * _curv + (1 - ac) * curv;
                     }
                 }
             }
@@ -103,7 +107,11 @@ namespace SecondSeat.Control
                 hp += (k - _curv) * truck.Speed * step;
             }
 
-            double kc = _curv - Omega * Omega / (v * v) * (ep - wantedOffset) - 2 * Zeta * Omega / v * hp;
+            // Moving the wanted spot (lane change): steer into the move from the start and ease off
+            // as it ends (rate and acceleration of the planned move), instead of chasing it.
+            double hWanted = Math.Clamp(wantedRate / v, -0.08, 0.08);
+            double kWanted = Math.Clamp(wantedAccel / (v * v), -0.01, 0.01);
+            double kc = _curv + kWanted - Omega * Omega / (v * v) * (ep - wantedOffset) - 2 * Zeta * Omega / v * (hp - hWanted);
             double cmd = Math.Clamp(Math.Atan(kc * Wheelbase) / MaxSteerAngle, -MaxSteer, MaxSteer);
             _lastCmd = cmd;
             return (float)cmd;

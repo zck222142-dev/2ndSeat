@@ -77,6 +77,7 @@ namespace SecondSeat.Vision
         private double _homePitch;
         private DateTime _lastLearnUtc = DateTime.MinValue, _lastFrameUtc = DateTime.MinValue;
         private DateTime? _splitSinceUtc, _coneSinceUtc, _farConeSinceUtc;
+        private bool _bentAway;
         private DateTime _coneWarnUntilUtc = DateTime.MinValue;
         private double[] _h;                          // top-down -> picture, as currently built
         private const int FarW = W / 2, FarRows = 240;  // far strip for cones (2 top-down units per pixel)
@@ -702,6 +703,25 @@ namespace SecondSeat.Vision
             if (bestA != null && bestParallel <= 0.3)
             {
                 left = bestA.Fit; right = bestB.Fit;
+                // One line bending away from the other (an exit ramp's edge, a lane opening up):
+                // the lane's shape comes from the line that carries on (or the side you signalled
+                // for), so the lane centre doesn't curve off with the ramp.
+                double opening = (right.X(H - 1) - left.X(H - 1)) - (right.X(0) - left.X(0));
+                if (Math.Abs(opening) > expW * 0.12)
+                {
+                    bool keepLeft;
+                    if (PreferSplitSide != 0) keepLeft = PreferSplitSide > 0;
+                    else if (havePrev)
+                    {
+                        double prevA = (_prevL.A + _prevR.A) / 2, prevB = (_prevL.B + _prevR.B) / 2;
+                        keepLeft = Math.Abs(left.A - prevA) * H + Math.Abs(left.B - prevB) <= Math.Abs(right.A - prevA) * H + Math.Abs(right.B - prevB);
+                    }
+                    else keepLeft = Math.Abs(left.A) * H + Math.Abs(left.B) <= Math.Abs(right.A) * H + Math.Abs(right.B);
+                    if (keepLeft) right = new LineFit { A = left.A, B = left.B, C = left.C + bestW, Valid = true };
+                    else left = new LineFit { A = right.A, B = right.B, C = right.C - bestW, Valid = true };
+                    _bentAway = true;
+                }
+                else _bentAway = false;
                 res.LeftReal = res.RightReal = true;
                 res.LeftHits = bestA.Hits; res.RightHits = bestB.Hits;
                 res.WidthPx = bestW;
@@ -709,6 +729,7 @@ namespace SecondSeat.Vision
                 conf = Math.Min(1, (bestA.Hits + bestB.Hits) / (2.0 * 9)) * (1 - Math.Abs(bestW - expW) / expW)
                      * Math.Clamp(1 - bestParallel * 1.5, 0.4, 1);
                 res.Status = bestA.Double || bestB.Double ? "Both lines (double line)" : "Both lines";
+                if (_bentAway) res.Status += " · one line bends away: following the one that carries on";
                 _lastBothUtc = _now;
                 if (bestA.Hits >= 6 && bestB.Hits >= 6) LearnPitch(left, right, bestA.Hits, bestB.Hits, bestParallel);
             }

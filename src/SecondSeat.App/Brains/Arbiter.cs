@@ -158,8 +158,15 @@ namespace SecondSeat.Brains
                 wanted += map.CurveBias;
                 why.Add(map.CurveBias > 0 ? "leaning left for the curve" : "leaning right for the curve");
             }
-            wanted += LaneChangeOffset(now);
-            float? steer = _keeper.Steer(truck, vision.LanePath, vision.CapturedUtc, vision.LaneJumps, wanted, now);
+            // Lane change plan, read where it will be once the wheel has caught up (~0.35 s), with
+            // its sideways speed and acceleration so the keeper steers into it and eases off.
+            const double lead = 0.35, hStep = 0.05;
+            var at = now.AddSeconds(lead);
+            double w0 = LaneChangeOffset(at), wp = LaneChangeOffset(at.AddSeconds(hStep)), wm = LaneChangeOffset(at.AddSeconds(-hStep));
+            double wRate = 0, wAcc = 0;
+            if (Math.Abs(wp - wm) < 2) { wRate = (wp - wm) / (2 * hStep); wAcc = (wp - 2 * w0 + wm) / (hStep * hStep); }   // skip the moment the lane flips
+            wanted += w0;
+            float? steer = _keeper.Steer(truck, vision.LanePath, vision.CapturedUtc, vision.LaneJumps, wanted, now, wRate, wAcc);
             if (steer == null) return Reset("Lost the lane ahead");
 
             var scene = vision.Scene;
