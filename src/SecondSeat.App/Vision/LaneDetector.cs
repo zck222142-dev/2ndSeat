@@ -95,6 +95,16 @@ namespace SecondSeat.Vision
         /// <summary>Top-down → picture map as currently built (null until the first picture).</summary>
         internal double[] CurrentHomography => _h;
 
+        // ---- Hints from the driving side (lane changes, exits) ----
+        /// <summary>At a split, follow this side: +1 = left branch, -1 = right branch (an exit you signalled for), 0 = run straight.</summary>
+        public volatile int PreferSplitSide;
+        /// <summary>A lane change is under way: being over a line is expected, not a reason to doubt.</summary>
+        public volatile bool LaneChanging;
+        /// <summary>Counts each time our lane jumped to a neighbour (the truck crossed a line).</summary>
+        public int JumpCount { get; private set; }
+        /// <summary>Which way the last jump went: +1 = to the lane on the left, -1 = right.</summary>
+        public int LastJumpDir { get; private set; }
+
         /// <summary>Lane width in the top-down picture, as learned while driving.</summary>
         public double LaneWidthPx => _widthPx;
 
@@ -725,7 +735,9 @@ namespace SecondSeat.Vision
                                            : Math.Abs(c.X0 - (havePrev ? _prevR.X(0) : LaneRightX));
                     if (dist > expW * 0.35) continue;
                     double straight = Math.Abs(c.Fit.B) + Math.Abs(c.Fit.A) * H;    // bending away = likely a ramp edge
-                    double s = dist / expW + straight * 0.5 + (NWin - c.Hits) / (double)NWin;
+                    // Signalled for an exit: follow the line on that side, which bends off with the ramp.
+                    double sideTerm = PreferSplitSide == 0 ? straight * 0.5 : (leftSide == (PreferSplitSide > 0) ? 0 : 1.0);
+                    double s = dist / expW + sideTerm + (NWin - c.Hits) / (double)NWin;
                     if (s < oneScore) { oneScore = s; one = c; isLeft = leftSide; }
                 }
                 if (one != null)
@@ -738,7 +750,8 @@ namespace SecondSeat.Vision
                     // Saw both lines a moment ago (a side road, a gap in the paint): trust the lane width.
                     bool recent = (_now - _lastBothUtc).TotalSeconds < 2.5;
                     conf = Math.Min(1, one.Hits / 8.0) * (recent ? 0.9 : 0.6);
-                    res.Status = bestA != null ? "Road splits ahead (exit?): following the straight line"
+                    res.Status = bestA != null
+                        ? (PreferSplitSide < 0 ? "Road splits: taking the exit on the right" : PreferSplitSide > 0 ? "Road splits: taking the left branch" : "Road splits ahead (exit?): following the straight line")
                                                : isLeft ? "Left line only" : "Right line only";
                 }
                 else if (havePrev && (_now - _lastSeenUtc).TotalSeconds < 0.5)
@@ -772,8 +785,11 @@ namespace SecondSeat.Vision
             if (left.Valid && right.Valid)
             {
                 double off = Math.Abs((left.X(0) + right.X(0)) / 2 - TruckX) / expW;   // 0.5 = right on the line
-                conf *= Math.Clamp(1 - (off - 0.3) * 2, 0.45, 1);
-                if (off > 0.38) res.Status += " · you're over a line";
+                if (!LaneChanging)
+                {
+                    conf *= Math.Clamp(1 - (off - 0.3) * 2, 0.45, 1);
+                    if (off > 0.38) res.Status += " · you're over a line";
+                }
             }
 
             if (left.Valid && right.Valid)
@@ -781,7 +797,12 @@ namespace SecondSeat.Vision
                 // Smooth with the last picture unless the lane jumped (a lane change happened).
                 bool jumped = havePrev && Math.Abs((left.X(0) + right.X(0)) / 2 - (_prevL.X(0) + _prevR.X(0)) / 2) > expW * 0.4;
                 if (!jumped && havePrev) { left = Blend(left, _prevL); right = Blend(right, _prevR); }
-                if (jumped) conf *= 0.7;
+                if (jumped)
+                {
+                    if (!LaneChanging) conf *= 0.7;
+                    JumpCount++;
+                    LastJumpDir = (left.X(0) + right.X(0)) / 2 < (_prevL.X(0) + _prevR.X(0)) / 2 ? +1 : -1;
+                }
                 res.Left = left; res.Right = right;
                 res.Center = new LineFit { A = (left.A + right.A) / 2, B = (left.B + right.B) / 2, C = (left.C + right.C) / 2, Valid = true };
                 _prevL = left; _prevR = right;

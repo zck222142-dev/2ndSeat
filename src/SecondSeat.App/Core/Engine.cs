@@ -192,6 +192,7 @@ namespace SecondSeat.Core
                     {
                         _arbiter.SetSpeed = _settings.SetSpeed;
                         _arbiter.TimeGapSeconds = _settings.TimeGap;
+                        _arbiter.LaneWidth = _settings.LaneWidth;
                         _arbiter.VisionFps = _settings.VisionFps;
 
                         var truck = _link.Latest;
@@ -200,6 +201,7 @@ namespace SecondSeat.Core
                         var horizon = truck == null ? null : _map.Look(truck);
                         _horizon = horizon;
                         var decision = _arbiter.Decide(truck, horizon, _vision.Latest);
+                        _vision.SetDriveHints(_arbiter.PreferSplitSide, _arbiter.LaneChanging);
                         if (Recorder.Recording && ++_loopCount % 3 == 0) Recorder.AddTelemetry(truck, _arbiter.Mode, decision);
 
                         // The plugin let go by itself (game window lost focus, menu, watchdog).

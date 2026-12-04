@@ -1,4 +1,6 @@
 using System;
+using SecondSeat.Vision;
+using System.Linq;
 using System.Collections.Generic;
 using SecondSeat.Control;
 using SecondSeat.Core;
@@ -51,6 +53,36 @@ namespace SecondSeat.Brains
         public bool InputIncludesSeat = true;
 
         private DateTime? _splitSinceUtc;
+
+        // ---- Lane changes and exits, driven by the blinker ----
+        public double LaneWidth = 3.7;                 // metres, from settings
+        /// <summary>For vision: +1/-1 = take that branch at a split (signalled exit), 0 = run straight.</summary>
+        public int PreferSplitSide { get; private set; }
+        /// <summary>For vision: a lane change is under way.</summary>
+        public bool LaneChanging => _lcDir != 0;
+        private bool _prevBlinkL, _prevBlinkR;
+        private int _lcDir;                 // +1 = moving to the lane on the left, -1 = right, 0 = none
+        private DateTime _lcStart;
+        private double _lcDuration;
+        private int _lcJumpsAtStart;
+        private bool _lcSwitched;
+        private bool _lcAborting;
+        private double _lcAbortFrom;
+        private DateTime _lcAbortStart;
+        private int _exitDir;               // exit we're taking: +1 left, -1 right, 0 none
+        private ExitMark _exitTarget;
+        private DateTime _exitSince;
+        private readonly List<ExitMark> _exits = new List<ExitMark>();
+        private int _nextExitId = 1;
+
+        /// <summary>An exit / split seen by vision, pinned to a spot on the map so it keeps its number.</summary>
+        public sealed class ExitMark
+        {
+            public int Id;
+            public int Side;                // +1 left, -1 right
+            public double X, Z;             // world position where it splits off
+            public DateTime SeenUtc;
+        }
         private readonly PurePursuit _steer = new PurePursuit();
         private readonly SpeedController _speed = new SpeedController();
         private DriveCommand _last = DriveCommand.Coast;
@@ -69,6 +101,10 @@ namespace SecondSeat.Brains
             double dt = Math.Clamp((now - _lastUpdate).TotalSeconds, 0.001, 0.1);
             _lastUpdate = now;
             var why = new List<string>();
+            bool leftOn = truck?.BlinkerLeft == true, rightOn = truck?.BlinkerRight == true;
+            bool leftPressed = leftOn && !_prevBlinkL, rightPressed = rightOn && !_prevBlinkR;
+            _prevBlinkL = leftOn; _prevBlinkR = rightOn;
+            if (Mode == DriveMode.Off) { leftPressed = rightPressed = false; }
 
             if (Mode == DriveMode.Off) return Reset(null);
             if (truck == null || (now - truck.ReceivedUtc).TotalMilliseconds > MaxStateAgeMs)
@@ -85,17 +121,22 @@ namespace SecondSeat.Brains
             // Blinker: 2nd|Seat keeps holding your lane. To change lanes, steer: any stick or
             // wheel input takes over. (It used to let go of the wheel silently with the blinker on,
             // and a blinker left on meant nobody was steering.)
-            if (truck.BlinkerLeft || truck.BlinkerRight) why.Add("blinker on: holding the lane until you steer");
 
             // 2. Vision has to see the lane.
             if (vision == null) return Reset("Vision isn't running");
             if ((now - vision.CapturedUtc).TotalMilliseconds > MaxVisionAgeMs) return Reset("Vision fell behind");
             if (vision.LanePath == null) return Reset("Vision can't see the lane: " + vision.Status);
-            if (vision.Confidence < MinVisionConfidence) return Reset($"Vision isn't sure ({vision.Confidence:P0}): {vision.Status}");
+            // Lane changes and exits: started by the blinker.
+            TrackExits(truck, vision.Scene, now);
+            string lcProblem = UpdateSignals(truck, vision, now, leftOn, rightOn, leftPressed, rightPressed, why);
+            if (lcProblem != null) return Reset(lcProblem);
+
+            float minConf = LaneChanging ? 0.35f : MinVisionConfidence;   // crossing a line makes vision less sure, as expected
+            if (vision.Confidence < minConf) return Reset($"Vision isn't sure ({vision.Confidence:P0}): {vision.Status}");
 
             // A split (exit, lane ending) means picking a lane, and that may mean moving over without
             // checking traffic. Until 2S knows the route and the mirrors, that's the driver's call.
-            if (vision.Status != null && vision.Status.StartsWith("Road splits"))
+            if (!LaneChanging && PreferSplitSide == 0 && vision.Status != null && vision.Status.StartsWith("Road splits"))
             {
                 _splitSinceUtc ??= now;
                 if ((now - _splitSinceUtc.Value).TotalSeconds >= 0.4)
@@ -114,6 +155,8 @@ namespace SecondSeat.Brains
                 path = Shift(truck, path, map.CurveBias);
                 why.Add(map.CurveBias > 0 ? "leaning left for the curve" : "leaning right for the curve");
             }
+            double lc = LaneChangeOffset(now);
+            if (lc != 0) path = Shift(truck, path, lc);
             float? steer = _steer.Steer(truck, path);
             if (steer == null) return Reset("Lost the lane ahead");
 
@@ -176,6 +219,7 @@ namespace SecondSeat.Brains
 
         private Decision Reset(string reason)
         {
+            _lcDir = 0; _lcAborting = false; _exitDir = 0; _exitTarget = null; PreferSplitSide = 0;
             _speed.Reset();
             _last = DriveCommand.Coast;
             _smoothTarget = double.NaN;
@@ -190,6 +234,157 @@ namespace SecondSeat.Brains
         }
 
         /// <summary>Moves the whole path sideways (relative to the truck's heading) by 'metres', left positive.</summary>
+        // ------------------------------------------------------------------ lane changes & exits
+
+        /// <summary>
+        /// Blinker = what you want 2nd|Seat to do next:
+        ///  - left / right: move one lane over, if there is a lane there behind a dashed line
+        ///    (you check the mirrors: signalling is you saying it's clear)
+        ///  - right (or left) with an exit coming up on that side and no lane to move into:
+        ///    take the exit at the split
+        /// Exits without a signal are never taken. Returns a reason to hand back, or null.
+        /// </summary>
+        private string UpdateSignals(TruckState truck, VisionReport vision, DateTime now,
+                                     bool leftOn, bool rightOn, bool leftPressed, bool rightPressed, List<string> why)
+        {
+            var scene = vision.Scene != null && (now - vision.Scene.TakenUtc).TotalSeconds < 2.5 ? vision.Scene : null;
+
+            // A lane change under way.
+            if (_lcDir != 0)
+            {
+                if (!_lcSwitched && vision.LaneJumps > _lcJumpsAtStart && vision.LastJumpDir == _lcDir) _lcSwitched = true;
+                bool stillSignalling = _lcDir > 0 ? leftOn : rightOn;
+                double t = (now - _lcStart).TotalSeconds;
+                if (_lcAborting)
+                {
+                    if ((now - _lcAbortStart).TotalSeconds >= 1.5) { _lcDir = 0; _lcAborting = false; why.Add("lane change cancelled"); }
+                    else why.Add("cancelling the lane change");
+                }
+                else if (!stillSignalling && !_lcSwitched)
+                {
+                    _lcAborting = true; _lcAbortStart = now; _lcAbortFrom = LaneChangeOffsetRaw(now);
+                    why.Add("blinker off: back to your lane");
+                }
+                else if (_lcSwitched && t >= _lcDuration)
+                {
+                    int dir = _lcDir;
+                    _lcDir = 0;
+                    why.Add("lane change done");
+                    // Still signalling and an exit on that side with no further lane: take it.
+                    if (stillSignalling) TryStartExit(truck, scene, dir, why);
+                }
+                else if (t >= _lcDuration + 2.5)
+                    return "Lane change didn't finish (vision never saw the new lane): you take it";
+                else why.Add(_lcDir > 0 ? "changing to the left lane" : "changing to the right lane");
+            }
+            else if (leftPressed || rightPressed)
+            {
+                int dir = leftPressed ? +1 : -1;
+                string side = dir > 0 ? "left" : "right";
+                var exit = NextExit(truck, dir, 300);
+                string laneProblem = LaneOpen(scene, dir);
+                if (exit != null && laneProblem != null) TryStartExit(truck, scene, dir, why);
+                else if (laneProblem == null)
+                {
+                    if (Math.Abs(truck.Speed) < 8) why.Add("too slow for 2nd|Seat to change lanes: you steer");
+                    else
+                    {
+                        _lcDir = dir; _lcStart = now; _lcSwitched = false; _lcAborting = false;
+                        _lcJumpsAtStart = vision.LaneJumps;
+                        _lcDuration = Math.Clamp(2.5 + Math.Abs(truck.Speed) * 0.07, 3.0, 5.0);
+                        why.Add($"changing to the {side} lane");
+                    }
+                }
+                else why.Add($"no lane change: {laneProblem}");
+            }
+
+            // Taking an exit.
+            if (_exitDir != 0)
+            {
+                bool signalling = _exitDir > 0 ? leftOn : rightOn;
+                bool passed = _exitTarget != null && AheadOf(truck, _exitTarget) < -120;
+                if (passed || (now - _exitSince).TotalSeconds > 45) { _exitDir = 0; _exitTarget = null; }
+                else if (!signalling && (_exitTarget == null || AheadOf(truck, _exitTarget) > 15)) { _exitDir = 0; _exitTarget = null; why.Add("blinker off: not taking the exit"); }
+                else why.Add($"taking exit #{_exitTarget?.Id} on the {(_exitDir > 0 ? "left" : "right")}");
+            }
+            PreferSplitSide = _exitDir;
+
+            // Exits coming up (never taken without a signal).
+            if (_exitDir == 0)
+                foreach (int d in new[] { -1, +1 })
+                    if (NextExit(truck, d, 250) is ExitMark e)
+                        why.Add($"exit #{e.Id} on the {(d > 0 ? "left" : "right")} in {AheadOf(truck, e):0} m: signal {(d > 0 ? "left" : "right")} to take it");
+            return null;
+        }
+
+        private void TryStartExit(TruckState truck, SceneLayout scene, int dir, List<string> why)
+        {
+            var exit = NextExit(truck, dir, 300);
+            if (exit == null) return;
+            if (LaneOpen(scene, dir) == null) return;   // a lane to move into first: that's a lane change
+            _exitDir = dir; _exitTarget = exit; _exitSince = DateTime.UtcNow;
+            why.Add($"taking exit #{exit.Id} on the {(dir > 0 ? "left" : "right")}");
+        }
+
+        /// <summary>Null if there's a lane on that side behind a dashed line, else why not.</summary>
+        private static string LaneOpen(SceneLayout scene, int dir)
+        {
+            if (scene == null || scene.Lanes.Count == 0) return "can't see the lanes beside you yet";
+            var lanes = scene.Lanes.OrderBy(l => l.Left.X0).ToList();
+            int i = lanes.FindIndex(l => l.Ours);
+            if (i < 0) return "not sure which lane you're in";
+            int j = i - dir;   // left (+1) = the lane before ours in left-to-right order
+            if (j < 0 || j >= lanes.Count) return $"no lane on the {(dir > 0 ? "left" : "right")}";
+            var line = dir > 0 ? lanes[i].Left : lanes[i].Right;
+            if (line.Yellow) return "that's the edge of the road";
+            if (line.Double) return "double line";
+            if (!line.Dashed && !line.Guessed) return "solid line";
+            return null;
+        }
+
+        private void TrackExits(TruckState truck, SceneLayout scene, DateTime now)
+        {
+            _exits.RemoveAll(e => (now - e.SeenUtc).TotalSeconds > 90 || AheadOf(truck, e) < -200);
+            if (scene == null || (now - scene.TakenUtc).TotalSeconds > 1 || scene.ExitSide == null || scene.ExitIn is not double dist) return;
+            int side = scene.ExitSide == "left" ? +1 : -1;
+            var (fx, fz) = truck.Forward;
+            double x = truck.X + fx * dist, z = truck.Z + fz * dist;
+            var near = _exits.FirstOrDefault(e => e.Side == side && (e.X - x) * (e.X - x) + (e.Z - z) * (e.Z - z) < 60 * 60);
+            if (near != null) { near.X = near.X * 0.7 + x * 0.3; near.Z = near.Z * 0.7 + z * 0.3; near.SeenUtc = now; }
+            else _exits.Add(new ExitMark { Id = _nextExitId++, Side = side, X = x, Z = z, SeenUtc = now });
+        }
+
+        private ExitMark NextExit(TruckState truck, int side, double within) =>
+            _exits.Where(e => e.Side == side && AheadOf(truck, e) > -10 && AheadOf(truck, e) < within)
+                  .OrderBy(e => AheadOf(truck, e)).FirstOrDefault();
+
+        private static double AheadOf(TruckState truck, ExitMark e)
+        {
+            var (fx, fz) = truck.Forward;
+            return (e.X - truck.X) * fx + (e.Z - truck.Z) * fz;
+        }
+
+        /// <summary>Sideways shift of the path for the lane change (metres, left positive).</summary>
+        private double LaneChangeOffset(DateTime now)
+        {
+            if (_lcDir == 0) return 0;
+            if (_lcAborting)
+            {
+                double k = Math.Clamp((now - _lcAbortStart).TotalSeconds / 1.5, 0, 1);
+                return _lcAbortFrom * (1 - Smooth(k));
+            }
+            return LaneChangeOffsetRaw(now);
+        }
+
+        private double LaneChangeOffsetRaw(DateTime now)
+        {
+            double k = Math.Clamp((now - _lcStart).TotalSeconds / _lcDuration, 0, 1);
+            double d = _lcDir * LaneWidth * Smooth(k);
+            return _lcSwitched ? d - _lcDir * LaneWidth : d;   // after the jump vision's lane IS the new lane
+        }
+
+        private static double Smooth(double k) => k * k * (3 - 2 * k);
+
         private static IReadOnlyList<PathPoint> Shift(TruckState truck, IReadOnlyList<PathPoint> path, double metres)
         {
             var (fx, fz) = truck.Forward;

@@ -43,6 +43,8 @@ namespace SecondSeat.Brains
         /// <summary>How well the picture matches the calibrated camera view (1 = same), and the hill adjustment.</summary>
         public double ViewMatch { get; init; } = 1;
         public double PitchOffset { get; init; }
+        public int LaneJumps { get; init; }        // how many times our lane jumped to a neighbour so far
+        public int LastJumpDir { get; init; }      // +1 = to the left, -1 = to the right
 
         /// <summary>The detector's raw result (top-down picture, lines), for the window.</summary>
         public LaneResult Lane { get; init; }
@@ -71,6 +73,13 @@ namespace SecondSeat.Brains
         private readonly Func<Horizon> _map;
         private readonly GameCapture _capture = new GameCapture();
         private readonly LaneDetector _detector = new LaneDetector();
+
+        /// <summary>From the arbiter: which branch to take at a split, and whether a lane change is under way.</summary>
+        public void SetDriveHints(int preferSplitSide, bool laneChanging)
+        {
+            _detector.PreferSplitSide = preferSplitSide;
+            _detector.LaneChanging = laneChanging;
+        }
         private readonly SceneAnalyzer _scene = new SceneAnalyzer();
         private SceneLayout _lastScene;
         private double _viewMatch = 1;
@@ -342,6 +351,8 @@ namespace SecondSeat.Brains
                 Scene = _lastScene,
                 ViewMatch = _viewMatch,
                 PitchOffset = _detector.PitchOffset,
+                LaneJumps = _detector.JumpCount,
+                LastJumpDir = _detector.LastJumpDir,
             };
             _processMs = _processMs * 0.8 + sw.Elapsed.TotalMilliseconds * 0.2;
             try { FrameProcessed?.Invoke(f, _latest); } catch (Exception ex) { Log.Write("Frame listener: " + ex.Message); }
