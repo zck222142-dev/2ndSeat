@@ -110,6 +110,8 @@ namespace SecondSeat.Core
         /// <summary>Capture the whole screen the game is on instead of just its window
         /// (for games / setups where window capture comes out dark). Keep other windows off the road.</summary>
         public bool CaptureWholeScreen { get; set; }
+        /// <summary>Recordings also save the sign / traffic band at full size (training data for the ahead view; bigger zips).</summary>
+        public bool RecordFullSize { get; set; }
 
         public static readonly int[] FpsChoices = { 10, 15, 20, 30, 45, 60 };
 

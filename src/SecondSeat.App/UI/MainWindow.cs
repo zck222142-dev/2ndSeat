@@ -139,7 +139,11 @@ namespace SecondSeat.UI
             _trainBtn = Ui.Secondary("Training mode", () => { _engine.ToggleTraining(); RefreshTraining(); });
             _trainText = new TextBlock { Foreground = Ui.Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
                 Text = "Training: you drive, 2nd|Seat rides along, notes where it would have done something different, and remembers exits. Mark a moment with your key bind." };
-            var recRow = Ui.Row(_recordBtn, _trainBtn);
+            var fullSize = new CheckBox { Content = "Sharp pictures (for sign / car training, bigger zip)", IsChecked = _settings.RecordFullSize,
+                Foreground = Ui.Muted, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            fullSize.Checked += (_, __) => { _settings.RecordFullSize = true; _settings.Save(); };
+            fullSize.Unchecked += (_, __) => { _settings.RecordFullSize = false; _settings.Save(); };
+            var recRow = Ui.Row(_recordBtn, _trainBtn, fullSize);
             recRow.Margin = new Thickness(0, 10, 0, 0);
             _modeCard = Ui.Card(Ui.Stack(_modeText, _modeDetail, Ui.Row(_laneBtn, _fullBtn, stop), recRow, _recordText, _trainText));
             _modeCard.BorderThickness = new Thickness(2);

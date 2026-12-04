@@ -37,7 +37,8 @@ namespace SecondSeat.Core
         private DateTime _lastPicture = DateTime.MinValue;
         private StreamWriter _frames, _telemetry, _events;
         private readonly object _gate = new object();
-        private readonly BlockingCollection<(string Path, CaptureFrame Frame)> _jpegQueue = new BlockingCollection<(string, CaptureFrame)>(30);
+        private readonly BlockingCollection<(string Path, CaptureFrame Frame, bool Ahead)> _jpegQueue = new BlockingCollection<(string, CaptureFrame, bool)>(30);
+        private bool _fullSize;
         private Thread _writer;
 
         private static readonly JsonSerializerOptions Json = new JsonSerializerOptions { WriteIndented = false };
@@ -70,6 +71,7 @@ namespace SecondSeat.Core
                 }
                 catch { }
                 _pictures = 0;
+                _fullSize = settings.RecordFullSize;
                 StartedUtc = DateTime.UtcNow;
                 _writer = new Thread(WriteJpegs) { IsBackground = true, Name = "2ndSeat recorder" };
                 _writer.SetApartmentState(ApartmentState.STA);   // WPF picture encoders like STA threads
@@ -93,7 +95,14 @@ namespace SecondSeat.Core
                 if (!Recording) return;
                 n = ++_pictures;
                 var name = $"{n:00000}.jpg";
-                if (!_jpegQueue.TryAdd((Path.Combine(_dir, "pictures", name), f))) name = null;   // writer behind: skip the picture, keep the data
+                if (!_jpegQueue.TryAdd((Path.Combine(_dir, "pictures", name), f, false))) name = null;   // writer behind: skip the picture, keep the data
+                // Training data for the ahead view: every third picture, the sign/traffic band at full size.
+                string ahead = null;
+                if (_fullSize && n % 3 == 0)
+                {
+                    ahead = $"ahead-{n:00000}.jpg";
+                    if (!_jpegQueue.TryAdd((Path.Combine(_dir, "pictures", ahead), f, true))) ahead = null;
+                }
 
                 var lane = v?.Lane;
                 var scene = v?.Scene;
@@ -102,6 +111,7 @@ namespace SecondSeat.Core
                     ["n"] = n,
                     ["t"] = Math.Round((now - StartedUtc).TotalSeconds, 3),
                     ["picture"] = name,
+                    ["ahead"] = ahead,
                     ["mode"] = mode.ToString(),
                     ["truck"] = truck == null ? null : new
                     {
@@ -186,7 +196,7 @@ namespace SecondSeat.Core
                 try { _telemetry.Dispose(); } catch { }
                 try { _events?.Dispose(); } catch { }
             }
-            _jpegQueue.Add((null, null));     // tell the writer to finish
+            _jpegQueue.Add((null, null, false));     // tell the writer to finish
             _writer?.Join(10000);
 
             try
@@ -217,15 +227,17 @@ namespace SecondSeat.Core
 
         private void WriteJpegs()
         {
-            foreach (var (path, f) in _jpegQueue.GetConsumingEnumerable())
+            foreach (var (path, f, aheadCrop) in _jpegQueue.GetConsumingEnumerable())
             {
                 if (path == null) break;
                 try
                 {
                     var src = BitmapSource.Create(f.Width, f.Height, 96, 96, PixelFormats.Bgr32, null, f.Bgra, f.Stride);
-                    var half = new TransformedBitmap(src, new ScaleTransform(0.5, 0.5));
-                    var enc = new JpegBitmapEncoder { QualityLevel = 80 };
-                    enc.Frames.Add(BitmapFrame.Create(half));
+                    BitmapSource pic = aheadCrop
+                        ? new CroppedBitmap(src, new System.Windows.Int32Rect(0, f.Height / 5, f.Width, f.Height * 3 / 4 - f.Height / 5))
+                        : new TransformedBitmap(src, new ScaleTransform(0.5, 0.5));
+                    var enc = new JpegBitmapEncoder { QualityLevel = aheadCrop ? 88 : 80 };
+                    enc.Frames.Add(BitmapFrame.Create(pic));
                     using var fs = File.Create(path);
                     enc.Save(fs);
                 }
