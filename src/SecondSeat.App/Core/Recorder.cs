@@ -52,7 +52,7 @@ namespace SecondSeat.Core
                 Directory.CreateDirectory(Path.Combine(_dir, "pictures"));
                 _frames = new StreamWriter(Path.Combine(_dir, "frames.jsonl"), false, new UTF8Encoding(false));
                 _telemetry = new StreamWriter(Path.Combine(_dir, "telemetry.csv"), false, new UTF8Encoding(false));
-                _telemetry.WriteLine("t,x,z,heading,speed_ms,limit_ms,in_steer,eff_steer,in_throttle,eff_throttle,in_brake,eff_brake,gear,blink_l,blink_r,paused,engaged,mode,command_steer,command_throttle,command_brake,handback,sent_steer");
+                _telemetry.WriteLine("t,x,z,heading,speed_ms,limit_ms,in_steer,eff_steer,in_throttle,eff_throttle,in_brake,eff_brake,gear,blink_l,blink_r,paused,engaged,mode,command_steer,command_throttle,command_brake,handback,sent_steer,keeper_e,keeper_h,keeper_curv,view_far");
                 try
                 {
                     File.WriteAllText(Path.Combine(_dir, "info.json"), JsonSerializer.Serialize(new
@@ -154,12 +154,15 @@ namespace SecondSeat.Core
                     t.InBrake.ToString("0.000", inv), t.EffBrake.ToString("0.000", inv),
                     t.Gear, t.BlinkerLeft ? 1 : 0, t.BlinkerRight ? 1 : 0, t.Paused ? 1 : 0, t.Engaged ? 1 : 0, mode,
                     c?.Steer.ToString("0.0000", inv) ?? "", c?.Throttle.ToString("0.000", inv) ?? "", c?.Brake.ToString("0.000", inv) ?? "",
-                    Csv(d?.HandBackReason), t.SentSteer.ToString("0.0000", inv));
+                    Csv(d?.HandBackReason), t.SentSteer.ToString("0.0000", inv), KeeperNote ?? ",,,");
                 try { _telemetry.WriteLine(line); } catch { }
             }
         }
 
         /// <summary>Stops and packs everything into one zip. Returns the zip's path (or null).</summary>
+        /// <summary>Lane keeper state and measured view distance, written with each telemetry line (4 CSV fields).</summary>
+        public static string KeeperNote;
+
         public string Stop()
         {
             string dir;

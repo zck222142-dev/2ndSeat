@@ -202,6 +202,9 @@ namespace SecondSeat.Core
                         _horizon = horizon;
                         var decision = _arbiter.Decide(truck, horizon, _vision.Latest);
                         _vision.SetDriveHints(_arbiter.PreferSplitSide, _arbiter.LaneChanging);
+                        var kp = _arbiter.Keeper;
+                        Recorder.KeeperNote = string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.000},{1:0.0000},{2:0.00000},{3:0.0}",
+                            kp.Offset, kp.HeadingError, kp.Curvature, _settings.VisionFar);
                         if (Recorder.Recording && ++_loopCount % 3 == 0) Recorder.AddTelemetry(truck, _arbiter.Mode, decision);
 
                         // The plugin let go by itself (game window lost focus, menu, watchdog).

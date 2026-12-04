@@ -73,6 +73,10 @@ namespace SecondSeat.Brains
         private readonly Func<Horizon> _map;
         private readonly GameCapture _capture = new GameCapture();
         private readonly LaneDetector _detector = new LaneDetector();
+        private readonly DistanceScale _scale = new DistanceScale();
+        private DateTime _lastScaleSaveUtc = DateTime.MinValue;
+        /// <summary>How far the view reaches, measured from lane dashes (null until enough are seen).</summary>
+        public double? MeasuredFar => _scale.RowsPerMetre is double r ? _settings.VisionNear + (LaneDetector.H - 1) / r : null;
 
         /// <summary>From the arbiter: which branch to take at a split, and whether a lane change is under way.</summary>
         public void SetDriveHints(int preferSplitSide, bool laneChanging)
@@ -296,6 +300,24 @@ namespace SecondSeat.Brains
             _detector.MapShape = MapShapeFor(truck, _map());
             var lane = _detector.Process(f);
             string viewNote = CheckView(lane);
+
+            // Real distance: measured from the dashes (the calibration's far distance is only a guess).
+            if (viewNote == null && lane.Confidence > 0.85 && truck != null && Math.Abs(truck.Speed) > 10)
+            {
+                _scale.Add(lane);
+                if (_scale.RowsPerMetre is double rpm)
+                {
+                    double far = _settings.VisionNear + (LaneDetector.H - 1) / rpm;
+                    if (far > 10 && far < 150 && Math.Abs(far - _settings.VisionFar) / _settings.VisionFar > 0.05
+                        && (DateTime.UtcNow - _lastScaleSaveUtc).TotalSeconds > 20)
+                    {
+                        Log.Write($"Distance check: the view reaches {far:0.0} m (was {_settings.VisionFar:0.0} m), measured from {_scale.Samples} lane dashes");
+                        _settings.VisionFar = far;
+                        _settings.Save();
+                        _lastScaleSaveUtc = DateTime.UtcNow;
+                    }
+                }
+            }
 
             // No reference yet (set up before this version): take one after a few seconds of
             // clearly seeing the lane, assuming that's the calibrated view.

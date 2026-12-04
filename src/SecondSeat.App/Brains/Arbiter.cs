@@ -52,6 +52,8 @@ namespace SecondSeat.Brains
         /// <summary>Confirmed behaviour still to check: does the game's input_brake include our own device's brake?</summary>
         public bool InputIncludesSeat = true;
 
+        private readonly LaneKeeper _keeper = new LaneKeeper();
+        public LaneKeeper Keeper => _keeper;
         private DateTime? _splitSinceUtc;
 
         // ---- Lane changes and exits, driven by the blinker ----
@@ -147,17 +149,17 @@ namespace SecondSeat.Brains
             }
             else _splitSinceUtc = null;
 
-            // 3. Steering along what vision sees, with the map's lean for curves.
-            IReadOnlyList<PathPoint> path = vision.LanePath;
+            // 3. Steering: the lane keeper holds the wanted spot in the lane (centre, a lane over
+            // during a lane change, a little to the outside on big map curves).
             bool mapKnowsRoad = map?.Readout?.OnRoad == true;
+            double wanted = 0;
             if (mapKnowsRoad && Math.Abs(map.CurveBias) > 0.01)
             {
-                path = Shift(truck, path, map.CurveBias);
+                wanted += map.CurveBias;
                 why.Add(map.CurveBias > 0 ? "leaning left for the curve" : "leaning right for the curve");
             }
-            double lc = LaneChangeOffset(now);
-            if (lc != 0) path = Shift(truck, path, lc);
-            float? steer = _steer.Steer(truck, path);
+            wanted += LaneChangeOffset(now);
+            float? steer = _keeper.Steer(truck, vision.LanePath, vision.CapturedUtc, vision.LaneJumps, wanted, now);
             if (steer == null) return Reset("Lost the lane ahead");
 
             var scene = vision.Scene;
@@ -220,6 +222,7 @@ namespace SecondSeat.Brains
         private Decision Reset(string reason)
         {
             _lcDir = 0; _lcAborting = false; _exitDir = 0; _exitTarget = null; PreferSplitSide = 0;
+            _keeper.Reset();
             _speed.Reset();
             _last = DriveCommand.Coast;
             _smoothTarget = double.NaN;
