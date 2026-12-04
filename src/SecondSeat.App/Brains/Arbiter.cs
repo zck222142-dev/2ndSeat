@@ -72,19 +72,12 @@ namespace SecondSeat.Brains
         private double _lcAbortFrom;
         private DateTime _lcAbortStart;
         private int _exitDir;               // exit we're taking: +1 left, -1 right, 0 none
-        private ExitMark _exitTarget;
+        private RoadMemory.Exit _exitTarget;
         private DateTime _exitSince;
-        private readonly List<ExitMark> _exits = new List<ExitMark>();
-        private int _nextExitId = 1;
-
-        /// <summary>An exit / split seen by vision, pinned to a spot on the map so it keeps its number.</summary>
-        public sealed class ExitMark
-        {
-            public int Id;
-            public int Side;                // +1 left, -1 right
-            public double X, Z;             // world position where it splits off
-            public DateTime SeenUtc;
-        }
+        /// <summary>Exits remembered between drives (shared with the engine so it can save on exit).</summary>
+        public RoadMemory Memory = new RoadMemory();
+        /// <summary>Training: work out what 2S would do while you drive, without touching the controls.</summary>
+        public bool Shadow;
         private readonly PurePursuit _steer = new PurePursuit();
         private readonly SpeedController _speed = new SpeedController();
         private DriveCommand _last = DriveCommand.Coast;
@@ -106,16 +99,17 @@ namespace SecondSeat.Brains
             bool leftOn = truck?.BlinkerLeft == true, rightOn = truck?.BlinkerRight == true;
             bool leftPressed = leftOn && !_prevBlinkL, rightPressed = rightOn && !_prevBlinkR;
             _prevBlinkL = leftOn; _prevBlinkR = rightOn;
-            if (Mode == DriveMode.Off) { leftPressed = rightPressed = false; }
+            bool active = Mode != DriveMode.Off || Shadow;
+            if (!active) { leftPressed = rightPressed = false; }
 
-            if (Mode == DriveMode.Off) return Reset(null);
+            if (Mode == DriveMode.Off && !Shadow) return Reset(null);
             if (truck == null || (now - truck.ReceivedUtc).TotalMilliseconds > MaxStateAgeMs)
                 return Reset("No fresh data from the game");
             if (truck.Paused) return Reset("Game paused");
 
             // 1. Player takeover.
             float playerBrake = InputIncludesSeat ? truck.InBrake - _last.Brake : truck.InBrake;
-            if (playerBrake > 0.1f) return Reset("You pressed the brake");
+            if (Mode != DriveMode.Off && playerBrake > 0.1f) return Reset("You pressed the brake");
             // Pressing the throttle in full drive also takes over (you want to go faster / it's holding you back).
             float playerThrottle = InputIncludesSeat ? truck.InThrottle - _last.Throttle : truck.InThrottle;
             if (Mode == DriveMode.Full && playerThrottle > 0.15f) return Reset("You pressed the throttle");
@@ -176,7 +170,7 @@ namespace SecondSeat.Brains
                 if (scene.MergeSide != null) why.Add($"merge on the {scene.MergeSide}");
             }
 
-            if (Mode == DriveMode.LaneAssist)
+            if (Mode == DriveMode.LaneAssist || Mode == DriveMode.Off)   // Off here = training shadow
             {
                 if (mapKnowsRoad && map.Notes != null) why.AddRange(map.Notes);
                 _last = new DriveCommand(steer.Value, 0, 0);
@@ -291,7 +285,7 @@ namespace SecondSeat.Brains
             {
                 int dir = leftPressed ? +1 : -1;
                 string side = dir > 0 ? "left" : "right";
-                var exit = NextExit(truck, dir, 300);
+                var exit = NextExit(truck, dir, 400);
                 string laneProblem = LaneOpen(scene, dir);
                 if (exit != null && laneProblem != null) TryStartExit(truck, scene, dir, why);
                 else if (laneProblem == null)
@@ -313,23 +307,38 @@ namespace SecondSeat.Brains
             {
                 bool signalling = _exitDir > 0 ? leftOn : rightOn;
                 bool passed = _exitTarget != null && AheadOf(truck, _exitTarget) < -120;
-                if (passed || (now - _exitSince).TotalSeconds > 45) { _exitDir = 0; _exitTarget = null; }
+                if (passed) Memory.MarkTaken(_exitTarget, now);
+                if (passed || (now - _exitSince).TotalSeconds > 60) { _exitDir = 0; _exitTarget = null; }
                 else if (!signalling && (_exitTarget == null || AheadOf(truck, _exitTarget) > 15)) { _exitDir = 0; _exitTarget = null; why.Add("blinker off: not taking the exit"); }
                 else why.Add($"taking exit #{_exitTarget?.Id} on the {(_exitDir > 0 ? "left" : "right")}");
             }
             PreferSplitSide = _exitDir;
+            // Signalling (and not mid lane change): at a split, take that side. Never quit on a
+            // split you've signalled for.
+            int blinkSide = leftOn ? +1 : rightOn ? -1 : 0;
+            if (PreferSplitSide == 0 && _lcDir == 0 && blinkSide != 0) PreferSplitSide = blinkSide;
+            // A remembered exit coming up that you're not signalling for: keep to the through lane,
+            // as long as there's a lane beyond ours on that side (so ours isn't the one turning off).
+            if (PreferSplitSide == 0 && _lcDir == 0)
+                foreach (int d in new[] { -1, +1 })
+                    if (NextExit(truck, d, 120) is RoadMemory.Exit ex && blinkSide != d && LaneOpen(scene, d) == null)
+                    {
+                        PreferSplitSide = -d;
+                        why.Add($"staying on the main road past exit #{ex.Id}");
+                        break;
+                    }
 
             // Exits coming up (never taken without a signal).
             if (_exitDir == 0)
                 foreach (int d in new[] { -1, +1 })
-                    if (NextExit(truck, d, 250) is ExitMark e)
+                    if (NextExit(truck, d, 400) is RoadMemory.Exit e)
                         why.Add($"exit #{e.Id} on the {(d > 0 ? "left" : "right")} in {AheadOf(truck, e):0} m: signal {(d > 0 ? "left" : "right")} to take it");
             return null;
         }
 
         private void TryStartExit(TruckState truck, SceneLayout scene, int dir, List<string> why)
         {
-            var exit = NextExit(truck, dir, 300);
+            var exit = NextExit(truck, dir, 400);
             if (exit == null) return;
             if (LaneOpen(scene, dir) == null) return;   // a lane to move into first: that's a lane change
             _exitDir = dir; _exitTarget = exit; _exitSince = DateTime.UtcNow;
@@ -354,25 +363,16 @@ namespace SecondSeat.Brains
 
         private void TrackExits(TruckState truck, SceneLayout scene, DateTime now)
         {
-            _exits.RemoveAll(e => (now - e.SeenUtc).TotalSeconds > 90 || AheadOf(truck, e) < -200);
+            Memory.EnsureGame(truck.Game);
             if (scene == null || (now - scene.TakenUtc).TotalSeconds > 1 || scene.ExitSide == null || scene.ExitIn is not double dist) return;
             int side = scene.ExitSide == "left" ? +1 : -1;
             var (fx, fz) = truck.Forward;
-            double x = truck.X + fx * dist, z = truck.Z + fz * dist;
-            var near = _exits.FirstOrDefault(e => e.Side == side && (e.X - x) * (e.X - x) + (e.Z - z) * (e.Z - z) < 60 * 60);
-            if (near != null) { near.X = near.X * 0.7 + x * 0.3; near.Z = near.Z * 0.7 + z * 0.3; near.SeenUtc = now; }
-            else _exits.Add(new ExitMark { Id = _nextExitId++, Side = side, X = x, Z = z, SeenUtc = now });
+            Memory.Note(side, truck.X + fx * dist, truck.Z + fz * dist, fx, fz, now);
         }
 
-        private ExitMark NextExit(TruckState truck, int side, double within) =>
-            _exits.Where(e => e.Side == side && AheadOf(truck, e) > -10 && AheadOf(truck, e) < within)
-                  .OrderBy(e => AheadOf(truck, e)).FirstOrDefault();
+        private RoadMemory.Exit NextExit(TruckState truck, int side, double within) => Memory.Next(truck, side, within);
 
-        private static double AheadOf(TruckState truck, ExitMark e)
-        {
-            var (fx, fz) = truck.Forward;
-            return (e.X - truck.X) * fx + (e.Z - truck.Z) * fz;
-        }
+        private static double AheadOf(TruckState truck, RoadMemory.Exit e) => RoadMemory.Ahead(truck, e);
 
         /// <summary>Sideways shift of the path for the lane change (metres, left positive).</summary>
         private double LaneChangeOffset(DateTime now)

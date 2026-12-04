@@ -35,7 +35,7 @@ namespace SecondSeat.Core
         private string _dir;
         private int _pictures;
         private DateTime _lastPicture = DateTime.MinValue;
-        private StreamWriter _frames, _telemetry;
+        private StreamWriter _frames, _telemetry, _events;
         private readonly object _gate = new object();
         private readonly BlockingCollection<(string Path, CaptureFrame Frame)> _jpegQueue = new BlockingCollection<(string, CaptureFrame)>(30);
         private Thread _writer;
@@ -51,6 +51,7 @@ namespace SecondSeat.Core
                 _dir = Path.Combine(root, "drive-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
                 Directory.CreateDirectory(Path.Combine(_dir, "pictures"));
                 _frames = new StreamWriter(Path.Combine(_dir, "frames.jsonl"), false, new UTF8Encoding(false));
+                _events = new StreamWriter(Path.Combine(_dir, "events.jsonl"), false, new UTF8Encoding(false)) { AutoFlush = true };
                 _telemetry = new StreamWriter(Path.Combine(_dir, "telemetry.csv"), false, new UTF8Encoding(false));
                 _telemetry.WriteLine("t,x,z,heading,speed_ms,limit_ms,in_steer,eff_steer,in_throttle,eff_throttle,in_brake,eff_brake,gear,blink_l,blink_r,paused,engaged,mode,command_steer,command_throttle,command_brake,handback,sent_steer,keeper_e,keeper_h,keeper_curv,view_far");
                 try
@@ -160,6 +161,16 @@ namespace SecondSeat.Core
         }
 
         /// <summary>Stops and packs everything into one zip. Returns the zip's path (or null).</summary>
+        /// <summary>A moment worth looking at (training lessons, marks), written to events.jsonl.</summary>
+        public void AddEvent(string what)
+        {
+            lock (_gate)
+            {
+                if (!Recording || _events == null) return;
+                try { _events.WriteLine(JsonSerializer.Serialize(new { t = Math.Round((DateTime.UtcNow - StartedUtc).TotalSeconds, 3), what })); } catch { }
+            }
+        }
+
         /// <summary>Lane keeper state and measured view distance, written with each telemetry line (4 CSV fields).</summary>
         public static string KeeperNote;
 
@@ -173,6 +184,7 @@ namespace SecondSeat.Core
                 dir = _dir;
                 try { _frames.Dispose(); } catch { }
                 try { _telemetry.Dispose(); } catch { }
+                try { _events?.Dispose(); } catch { }
             }
             _jpegQueue.Add((null, null));     // tell the writer to finish
             _writer?.Join(10000);

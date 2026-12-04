@@ -55,6 +55,8 @@ namespace SecondSeat.UI
 
         private UpdateInfo _update;
         private DriveMode _lastMode = DriveMode.Off;
+        private Button _trainBtn;
+        private TextBlock _trainText;
 
         public MainWindow()
         {
@@ -134,9 +136,12 @@ namespace SecondSeat.UI
             _recordBtn = Ui.Secondary("● Record drive", ToggleRecording);
             _recordText = new TextBlock { Foreground = Ui.Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
                 Text = "Records pictures + everything 2nd|Seat sees for a drive, into one zip you can send." };
-            var recRow = Ui.Row(_recordBtn);
+            _trainBtn = Ui.Secondary("Training mode", () => { _engine.ToggleTraining(); RefreshTraining(); });
+            _trainText = new TextBlock { Foreground = Ui.Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
+                Text = "Training: you drive, 2nd|Seat rides along, notes where it would have done something different, and remembers exits. Mark a moment with your key bind." };
+            var recRow = Ui.Row(_recordBtn, _trainBtn);
             recRow.Margin = new Thickness(0, 10, 0, 0);
-            _modeCard = Ui.Card(Ui.Stack(_modeText, _modeDetail, Ui.Row(_laneBtn, _fullBtn, stop), recRow, _recordText));
+            _modeCard = Ui.Card(Ui.Stack(_modeText, _modeDetail, Ui.Row(_laneBtn, _fullBtn, stop), recRow, _recordText, _trainText));
             _modeCard.BorderThickness = new Thickness(2);
             return _modeCard;
         }
@@ -470,6 +475,8 @@ namespace SecondSeat.UI
                 case HotkeyActions.GapDown: ChangeGap(-0.5); break;
                 case HotkeyActions.InputTest: if (_testBtn.IsEnabled) _ = RunInputTest(); break;
                 case HotkeyActions.Record: ToggleRecording(); break;
+                case HotkeyActions.Train: _engine.ToggleTraining(); RefreshTraining(); break;
+                case HotkeyActions.Mark: _engine.Trainer.Mark(); System.Media.SystemSounds.Asterisk.Play(); break;
             }
         }
 
@@ -612,6 +619,18 @@ namespace SecondSeat.UI
             RefreshMap(s);
             RefreshVision();
             RefreshRecording();
+            RefreshTraining();
+        }
+
+        private void RefreshTraining()
+        {
+            var tr = _engine.Trainer;
+            _trainBtn.Content = tr.On ? "Training: ON" : "Training mode";
+            _trainBtn.BorderBrush = tr.On ? Ui.Accent : Ui.Line;
+            if (!tr.On) { _trainText.Text = $"Training: you drive, 2nd|Seat rides along, notes where it would have done something different, and remembers exits ({_engine.RememberedExits} remembered). Mark a moment with your key bind."; return; }
+            string agree = double.IsNaN(tr.Agreement) ? "warming up" : $"steers like you {tr.Agreement:P0} of the time";
+            string last = tr.LastLesson != null && DateTime.UtcNow - tr.LastLessonUtc < TimeSpan.FromSeconds(15) ? $"\nLast lesson: {tr.LastLesson}" : "";
+            _trainText.Text = $"Training: 2nd|Seat {agree} · {tr.Lessons} lessons · {_engine.RememberedExits} exits remembered{last}";
         }
 
         private async void ToggleRecording()

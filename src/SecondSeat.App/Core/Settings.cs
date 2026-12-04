@@ -20,6 +20,8 @@ namespace SecondSeat.Core
         public const string GapDown = "gap_down";
         public const string InputTest = "input_test";
         public const string Record = "record";
+        public const string Train = "train";
+        public const string Mark = "mark";
 
         /// <summary>(id, label shown in the app), in display order.</summary>
         public static readonly (string Id, string Label)[] All =
@@ -33,6 +35,8 @@ namespace SecondSeat.Core
             (GapDown,    "Following gap -"),
             (InputTest,  "Run input test"),
             (Record,     "Record drive start / stop"),
+            (Train,      "Training mode on / off"),
+            (Mark,       "Training: mark this moment"),
         };
     }
 
@@ -121,6 +125,8 @@ namespace SecondSeat.Core
             [HotkeyActions.GapDown]    = new Hotkey(Key.Left, ModifierKeys.Control | ModifierKeys.Alt),
             [HotkeyActions.InputTest]  = new Hotkey(Key.T, ModifierKeys.Control | ModifierKeys.Alt),
             [HotkeyActions.Record]     = new Hotkey(Key.R, ModifierKeys.Control | ModifierKeys.Alt),
+            [HotkeyActions.Train]      = new Hotkey(Key.K, ModifierKeys.Control | ModifierKeys.Alt),
+            [HotkeyActions.Mark]       = new Hotkey(Key.M, ModifierKeys.Control | ModifierKeys.Alt),
         };
 
         private static string FilePath => Path.Combine(AppInfo.DataDir, "settings.json");

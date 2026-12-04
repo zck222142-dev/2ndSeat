@@ -50,6 +50,20 @@ namespace SecondSeat.Core
         private string _mapTriedGame;
         private readonly VisionBrain _vision;
         public Recorder Recorder { get; } = new Recorder();
+        public Trainer Trainer { get; }
+        public int RememberedExits => _arbiter.Memory.Count;
+
+        /// <summary>Training mode: you drive, 2S rides along and learns (see Trainer).</summary>
+        public void ToggleTraining()
+        {
+            lock (_gate)
+            {
+                if (Trainer.On) { Trainer.Stop(); _arbiter.Shadow = false; return; }
+                if (_arbiter.Mode != DriveMode.Off) return;   // only while you're driving
+                _arbiter.Shadow = true;
+                Trainer.Start(_settings);
+            }
+        }
         private int _loopCount;
         public VisionBrain Vision => _vision;
         private readonly Arbiter _arbiter = new Arbiter();
@@ -69,6 +83,7 @@ namespace SecondSeat.Core
         public Engine(Settings settings)
         {
             _settings = settings;
+            Trainer = new Trainer(Recorder);
             _vision = new VisionBrain(settings, () => _link.Latest, () => _horizon);
             _vision.FrameProcessed += (f, rep) => Recorder.AddPicture(f, rep, _link.Latest, _horizon, _arbiter.Mode);
             _link.Notice += m => Notice?.Invoke(m);
@@ -216,7 +231,12 @@ namespace SecondSeat.Core
                         _why = decision.Why;
                         _targetSpeed = decision.TargetSpeed;
 
-                        if (decision.Command is DriveCommand cmd)
+                        if (_arbiter.Mode == DriveMode.Off)
+                        {
+                            // Not driving: in training, this was 2S's shadow decision. Never sent.
+                            if (Trainer.On) Trainer.Observe(truck, decision, _settings, DateTime.UtcNow);
+                        }
+                        else if (decision.Command is DriveCommand cmd)
                         {
                             _link.Drive(cmd);
                         }
@@ -360,6 +380,7 @@ namespace SecondSeat.Core
             _thread?.Join(500);
             _link.Dispose();
             _vision.Dispose();
+            try { _arbiter.Memory.SaveNow(); } catch { }
         }
     }
 }
