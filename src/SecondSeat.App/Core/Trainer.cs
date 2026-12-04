@@ -83,10 +83,14 @@ namespace SecondSeat.Core
 
         private void Auto(DateTime now, string what)
         {
-            if ((now - _lastAutoLesson).TotalSeconds < 5) return;   // one lesson per moment
-            _lastAutoLesson = now;
+            // One lesson per moment; the same ongoing problem only counts again after 20 s.
+            string kind = what.Length > 40 ? what.Substring(0, 40) : what;
+            double since = (now - _lastAutoLesson).TotalSeconds;
+            if (since < 5 || (kind == _lastKind && since < 20)) return;
+            _lastAutoLesson = now; _lastKind = kind;
             Add(now, what);
         }
+        private string _lastKind;
 
         private void Add(DateTime now, string what)
         {

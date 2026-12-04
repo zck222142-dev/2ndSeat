@@ -706,17 +706,21 @@ namespace SecondSeat.Vision
                 // One line bending away from the other (an exit ramp's edge, a lane opening up):
                 // the lane's shape comes from the line that carries on (or the side you signalled
                 // for), so the lane centre doesn't curve off with the ramp.
+                // An exit looks like: the lines spread apart, and only ONE of them changed shape
+                // (the other carries on as before). Lines closing in, or both bending alike
+                // (a curve, a hill), are not exits.
                 double opening = (right.X(H - 1) - left.X(H - 1)) - (right.X(0) - left.X(0));
-                if (Math.Abs(opening) > expW * 0.12)
+                double devL = 0, devR = 0;
+                if (havePrev)
                 {
-                    bool keepLeft;
-                    if (PreferSplitSide != 0) keepLeft = PreferSplitSide > 0;
-                    else if (havePrev)
-                    {
-                        double prevA = (_prevL.A + _prevR.A) / 2, prevB = (_prevL.B + _prevR.B) / 2;
-                        keepLeft = Math.Abs(left.A - prevA) * H + Math.Abs(left.B - prevB) <= Math.Abs(right.A - prevA) * H + Math.Abs(right.B - prevB);
-                    }
-                    else keepLeft = Math.Abs(left.A) * H + Math.Abs(left.B) <= Math.Abs(right.A) * H + Math.Abs(right.B);
+                    double prevA = (_prevL.A + _prevR.A) / 2, prevB = (_prevL.B + _prevR.B) / 2;
+                    devL = Math.Abs(left.A - prevA) * H * H + Math.Abs(left.B - prevB) * H;
+                    devR = Math.Abs(right.A - prevA) * H * H + Math.Abs(right.B - prevB) * H;
+                }
+                bool oneSided = havePrev && Math.Max(devL, devR) > expW * 0.15 && Math.Min(devL, devR) < 0.4 * Math.Max(devL, devR);
+                if (opening > expW * 0.2 && (oneSided || PreferSplitSide != 0))
+                {
+                    bool keepLeft = PreferSplitSide != 0 ? PreferSplitSide > 0 : devL <= devR;
                     if (keepLeft) right = new LineFit { A = left.A, B = left.B, C = left.C + bestW, Valid = true };
                     else left = new LineFit { A = right.A, B = right.B, C = right.C - bestW, Valid = true };
                     _bentAway = true;
@@ -731,7 +735,7 @@ namespace SecondSeat.Vision
                 res.Status = bestA.Double || bestB.Double ? "Both lines (double line)" : "Both lines";
                 if (_bentAway) res.Status += " · one line bends away: following the one that carries on";
                 _lastBothUtc = _now;
-                if (bestA.Hits >= 6 && bestB.Hits >= 6) LearnPitch(left, right, bestA.Hits, bestB.Hits, bestParallel);
+                LearnPitch(bestA.Fit, bestB.Fit, bestA.Hits, bestB.Hits, bestParallel);
             }
             else
             {
@@ -845,25 +849,23 @@ namespace SecondSeat.Vision
         }
 
         /// <summary>
-        /// Hills: find the picture row where the lane is as wide as at calibration's far row and move
-        /// the far calibration points there (slowly). Straight-ahead x stays, so curves still show.
+        /// Hills (camera pitch): two lane lines are parallel on the road, so in a correct top-down
+        /// view they stay the same distance apart from near to far. Spreading apart in the distance
+        /// = the pitch guess is too high; closing in = too low. Nudge it until they're parallel.
+        /// Lane width doesn't matter here (the old method assumed every lane was as wide as the
+        /// calibration lane, and drifted badly on wider or narrower roads). Straight road only, so
+        /// exit ramps and curves can't drag it.
         /// </summary>
         private void LearnPitch(LineFit left, LineFit right, int hitsL, int hitsR, double parallel)
         {
-            if (_h == null || _quad == null) return;
-            // Tight curves make the straight-line picture fit lie about the width: skip them.
-            if (Math.Abs(left.A) * H * H > 15 || Math.Abs(right.A) * H * H > 15) return;
-            // Both lines back in picture coordinates, then a straight line x = a·y + b for each.
-            var (aL, bL) = PictureLine(left);
-            var (aR, bR) = PictureLine(right);
-            if (Math.Abs(aR - aL) < 1e-6) return;
-            double yFar = _quad[5] * _frameH, wFar = (_quad[6] - _quad[4]) * _frameW;
-            double y = (wFar - (bR - bL)) / (aR - aL);
-            double lim = 0.035 * _frameH;   // real hills stay well inside this
-            double target = Math.Clamp(y - yFar, _homePitch - lim, _homePitch + lim);
-            _pitchOffset = _pitchOffset * 0.85 + target * 0.15;
+            if (_h == null || _quad == null || hitsL < 6 || hitsR < 6) return;
+            if (Math.Abs(left.A) * H * H > 12 || Math.Abs(right.A) * H * H > 12) return;   // curving: skip
+            double opening = (right.X(H - 1) - left.X(H - 1)) - (right.X(0) - left.X(0));
+            if (Math.Abs(opening) > _widthPx) return;                                       // nonsense pair
+            double lim = 0.035 * _frameH;
+            _pitchOffset = Math.Clamp(_pitchOffset - 0.1 * opening, _homePitch - lim, _homePitch + lim);
             _lastLearnUtc = _now;
-            if (parallel < 0.15 && hitsL >= 8 && hitsR >= 8)
+            if (Math.Abs(opening) < 0.05 * _widthPx && hitsL >= 8 && hitsR >= 8)
                 _homePitch = Math.Clamp(_homePitch * 0.98 + _pitchOffset * 0.02, -0.04 * _frameH, 0.04 * _frameH);
         }
 
